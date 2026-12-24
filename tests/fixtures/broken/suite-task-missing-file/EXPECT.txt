@@ -1,0 +1,2 @@
+inv.suite-task-missing-file
+suite.yaml 의 tasks 에 있는 항목의 파일이 없다(SPEC §5.8).

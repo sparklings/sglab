@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+*.db
+.sglab-run/
+
+# sglab 이 개발한 코드(런타임 산출물)
+workspace/*
+!workspace/README.md

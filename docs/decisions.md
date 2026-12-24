@@ -1,0 +1,146 @@
+# 스펙 해석과 결정
+
+OFS v0.2.0(커밋 `131a6e0`)이 답을 주지 않거나 표현이 모호한 곳에서 **우리가 내린 해석**을 모은다.
+검증기를 고치거나 진단이 왜 그렇게 나오는지 궁금할 때 읽는다.
+
+- 스키마 사본(`src/sglab/ofs_schemas/*.json`)은 원본이다. 스펙이 모호하면 코드로 덮어쓰지 말고 **여기에 결정을 기록**한다.
+- 구현하지 않고 미룬 항목과 범위 밖 항목은 [scope.md](scope.md) 에 있다.
+- 각 결정에는 ID(D1~)를 붙였다. 코드 주석과 다른 문서는 이 ID 로 가리킨다.
+- 진단 코드의 뜻과 해결법은 [diagnostics.md](diagnostics.md).
+
+## 한눈에 보기
+
+| 분류 | 결정 |
+|---|---|
+| 읽기 | [D1](#d1-yaml-은-12-로-읽는다) YAML 1.2 · [D2](#d2-키와-날짜) 키와 날짜 · [D3](#d3-frontmatter-펜스) frontmatter 펜스 · [D4](#d4-줄바꿈과-bom) 줄바꿈과 BOM · [D5](#d5-심볼릭-링크) 심볼릭 링크 |
+| 스키마 | [D6](#d6-스키마-id-주입) `$id` 주입 · [D7](#d7-cron-형식) cron · [D8](#d8-스키마와-본문-규칙의-분담) 스키마와 본문 규칙 분담 |
+| 구조·참조 | [D9](#d9-routers-와-workerrole) `routers`, `workerRole` · [D10](#d10-agentdefaults) `agentDefaults` · [D11](#d11-로컬-이름-규칙) 이름 규칙 · [D12](#d12-공유-컴포넌트는-확인-불가로-다룬다) 공유 컴포넌트 · [D13](#d13-foreman-은-정적으로-확정할-수-없다) foreman |
+| 규칙 | [D14](#d14-웹훅-자격-증명-헤더-목록) 자격 증명 헤더 · [D15](#d15-게이트-응답-참조) 게이트 참조 |
+| blueprint | [D16](#d16-prompt-파일-경로) prompt 경로 · [D17](#d17-워커-포함-관계) 포함 관계 · [D18](#d18-막다른-stage) 막다른 stage |
+
+---
+
+## 읽기
+
+### D1. YAML 은 1.2 로 읽는다
+
+- **스펙이 말하지 않는 것:** YAML 버전. 1.1 이면 `yes`, `no` 가 불리언이 된다.
+- **결정:** YAML 1.2(ruamel.yaml 기본값)로 읽는다. `yes` 는 문자열이다.
+- **구현:** `parse.py`. 테스트 `test_parse.py` 의 `test_yaml_1_2_booleans`.
+
+### D2. 키와 날짜
+
+- **스펙이 말하지 않는 것:** 매핑 키가 문자열이 아닐 때, 날짜 값의 처리.
+- **결정:** 비문자열 키는 거부한다(`parse.non-string-key`). 날짜는 ISO 문자열로 바꿔 JSON 데이터 모델로 검증한다.
+- **구현:** `parse._to_json_model`.
+
+### D3. frontmatter 펜스
+
+- **스펙이 말하지 않는 것:** 펜스의 정확한 문법(후행 공백, `...` 종결 등).
+- **결정:** 줄 전체가 `---` 인 것만 펜스다(후행 공백 허용). 문서 첫 줄에서 시작해야 한다. 열기와 닫기가 없으면 각각 `parse.frontmatter-open`, `parse.frontmatter-close`.
+- **구현:** `parse.parse_markdown`.
+
+### D4. 줄바꿈과 BOM
+
+- **스펙의 표현:** 줄바꿈 정규화는 SHOULD.
+- **결정:** 항상 정규화한다(CRLF, CR → LF, BOM 제거). Windows 에서 저장한 파일이 그대로 통과해야 하기 때문이다.
+- **구현:** `parse.normalize_newlines`.
+
+### D5. 심볼릭 링크
+
+- **스펙의 표현:** 심볼릭 링크를 따라가지 않는 것이 SHOULD NOT(따라가면 안 되는 쪽).
+- **결정:** MUST 처럼 취급한다. 건너뛰고 `layout.symlink-skipped` 경고를 낸다.
+- **구현:** `loader.py`. 이 테스트는 Windows 에서 skip 된다.
+
+## 스키마
+
+### D6. 스키마 `$id` 주입
+
+- **문제:** 스키마 파일에 `$id` 가 없는데 서로 **상대 `$ref`** 로 참조한다.
+- **결정:** 메모리에서만 가짜 `$id`(`https://sglab.invalid/ofs/0.2.0/<파일>`)를 붙여 `referencing` 레지스트리에 등록한다. 원본 JSON 은 수정하지 않는다.
+- **구현:** `schema_validate._schemas`.
+
+### D7. cron 형식
+
+- **스펙이 말하지 않는 것:** cron 문법. 본문에는 "UTC" 만 있고, 형식은 스키마의 정규식에만 있다(5필드 또는 `@descriptor`).
+- **결정:** 스키마의 정규식을 사실상의 정의로 삼는다. 의미(실제 실행 시각)는 해석하지 않는다.
+- **구현:** 스키마 `inlineSchedule`. 코드 없음.
+
+### D8. 스키마와 본문 규칙의 분담
+
+- **문제:** 스키마가 강제하는 것과 SPEC 본문이 강제하는 것이 다르다.
+  예: 스키마는 scorer label 이 2개 이상이기만 요구하지만, "합격·불합격 label 이 각 1개 이상", label 값 유일성, scorer 본문이 비어 있지 않을 것은 본문에만 있다.
+- **결정:** 스키마로 못 잡는 규칙은 `invariants.py` 가 맡는다. 반대로 **스키마가 이미 잡는 규칙은 다시 검사하지 않는다**(같은 문제가 두 번 보고되는 것을 막는다).
+- **구현:** `invariants._check_scorers` 외.
+
+## 구조와 참조
+
+### D9. `routers` 와 `workerRole`
+
+- **`routers/`:** 스펙에 이름만 있고 스키마와 설명이 없다. 검증하지 않고 `layout.routers-unsupported`(info)로 알린다.
+- **`workerRole`:** 값은 7개이지만 스펙이 의미를 주는 것은 `foreman` 과 `custom` 뿐이다. 검증기는 `foreman` 에만 의미를 주고 나머지는 레이블로 본다.
+
+### D10. `agentDefaults`
+
+- **스펙이 말하지 않는 것:** `agentDefaults` 를 제거하는 시점.
+- **결정:** 스키마가 받아 주는 대로 둔다(`workerDefaults` 와 동시 사용만 금지).
+
+### D11. 로컬 이름 규칙
+
+- **스펙이 말하지 않는 것:** 로컬 worker 이름 규칙(공유 컴포넌트 이름 규칙만 있다).
+- **결정:** 검증하지 않는다. 디렉터리 이름을 그대로 쓴다.
+
+### D12. 공유 컴포넌트는 "확인 불가"로 다룬다
+
+- **문제:** `warp/...` 같은 공유 참조는 스펙 §4.1 상 **런타임**에 해석하고 실패하면 오류다. 정적 검증기는 해석하지 않는다.
+- **결정:** 해석하지 않고 `inv.shared-unresolved` **경고**로 드러낸다. 정의되지 않은 import alias 는 오류(`inv.import-alias-undefined`).
+  공유 컴포넌트나 blueprint `extends` 때문에 확인할 수 없는 것은 오류가 아니라 `*-unverified` 경고로 낮춘다.
+- **구현:** `context.Ctx.check_ref`.
+
+### D13. foreman 은 정적으로 확정할 수 없다
+
+- **문제:** 유효한 foreman 은 공유 컴포넌트가 공급할 수 있다.
+- **결정:** 공유 컴포넌트가 가능한 상태에서 로컬 foreman 이 없으면 오류가 아니라 `inv.foreman-unverified` 경고. 가능성이 없으면 `inv.foreman-count` 오류.
+- **구현:** `invariants._check_workers`.
+
+## 규칙
+
+### D14. 웹훅 자격 증명 헤더 목록
+
+- **스펙이 말하지 않는 것:** `deliveryIdHeader` 에 쓰면 안 되는 "자격 증명 헤더"의 전체 목록. 예시(`Authorization`, `Cookie`)뿐이다.
+- **결정:** 대소문자를 무시하고 `authorization`, `proxy-authorization`, `cookie`, `set-cookie`, `x-api-key`, `x-auth-token` 을 거부한다(`inv.webhook-header-credential`). **우리의 목록**이며 스펙이 정한 것이 아니다.
+- **구현:** `invariants._CREDENTIAL_HEADERS`.
+
+### D15. 게이트 응답 참조
+
+- **문제:** 스펙은 `to` 간선이 게이트의 응답을 "게이트 이름으로 참조한다"고 하지만, 스키마의 간선에는 `stage` 와 `when` 뿐이다.
+- **결정:** 참조 문법이 없으므로 검증하지 않는다. `when` 의 자연어에 맡긴다.
+
+## blueprint
+
+### D16. prompt 파일 경로
+
+- **스펙이 말하지 않는 것:** `prompt.file` 의 경로 구분자(Windows `\`)와 대소문자 규칙.
+- **결정:** `\` 는 `/` 로 정규화해 해석한다. 절대 경로, 드라이브 문자, `..`, 심볼릭 링크 탈출은 거부한다(`bp.prompt-file-outside-root`). 이름 비교는 대소문자를 구분한다.
+- **구현:** `blueprint._check_prompt`.
+
+### D17. 워커 포함 관계
+
+- **문제:** 워커 포함 관계 규칙(§5.3)의 "scope 를 담당한다"가 leaf stage 를 포함하는가.
+- **결정:** **scope 를 담당하는 워커**만 포함 관계의 노드로 본다(자기 자신을 포함하면 순환). leaf stage 는 foreman 배치 금지 검사(`bp.foreman-in-nested-scope`)에만 쓴다.
+- **구현:** `blueprint._check_containment`.
+
+### D18. 막다른 stage
+
+- **문제:** 스펙은 `start` 에서 도달할 수 없는 stage 를 허용하지만, **도달 가능한데 `end` 로 갈 수 없는** stage 에 대해서는 말이 없다. 무한 루프를 막는 장치가 스펙에 없다는 점([scope.md](scope.md))과 이어진다.
+- **결정:** 스펙 밖 확장 검사로 경고한다(`bp.stage-dead-end`, `[ext]`).
+- **구현:** `blueprint._check_graph`.
+
+---
+
+## 새 결정을 추가하는 방법
+
+1. 가장 가까운 분류 아래에 다음 ID 로 항목을 추가한다.
+2. **스펙이 말하지 않는 것(또는 모호한 표현) → 결정 → 구현 위치** 순서로 쓴다.
+3. 스펙에 없는 검사라면 진단의 `spec` 을 `ext` 로 하고 보통 warning 으로 둔다([architecture.md](architecture.md)).
+4. 위 "한눈에 보기" 표와 [diagnostics.md](diagnostics.md) 를 갱신한다.

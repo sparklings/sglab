@@ -1,0 +1,2 @@
+inv.scorer-no-failing-label
+passingScore 가 0.0 이라 통과하지 못하는 label 이 없다. 통과와 실패 label 이 모두 필요하다(SPEC §5.7).

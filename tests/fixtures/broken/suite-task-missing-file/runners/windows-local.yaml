@@ -1,0 +1,5 @@
+description: 이 노트북의 Windows 에서 지정 폴더에 배포하고 테스트하는 학습용 러너.
+platform:
+  os: windows
+setupCommands:
+  - uv sync

@@ -1,0 +1,14 @@
+name: Implementation Bench
+description: implement 단계의 모델 구성을 비교한다.
+stage: implement
+configurations:
+  - name: sonnet
+    workers:
+      - worker: implementer
+        model: claude-sonnet-5-5
+  - name: opus
+    workers:
+      - worker: implementer
+        model: claude-opus-5-5
+tasks:
+  - add-memo-search

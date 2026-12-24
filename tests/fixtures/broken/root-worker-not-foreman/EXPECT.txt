@@ -1,0 +1,2 @@
+bp.root-worker-not-foreman
+blueprint 루트 scope 의 worker 가 foreman 이 아니다(SPEC §5.3).

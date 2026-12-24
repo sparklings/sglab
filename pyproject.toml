@@ -1,0 +1,31 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "sglab"
+version = "0.1.0"
+description = "Open Factory Spec(OFS) v0.2.0 학습용 파서·검증기"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "ruamel.yaml>=0.18",
+    "jsonschema>=4.23",
+]
+
+[project.scripts]
+sglab = "sglab.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/sglab"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.uv]
+# 이 노트북에서는 uv 캐시 -> .venv 하드링크가 실패한다(os error 396). 링크 대신 복사한다.
+link-mode = "copy"

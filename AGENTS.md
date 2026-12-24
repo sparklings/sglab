@@ -1,0 +1,41 @@
+# AGENTS.md
+
+sglab 에서 작업하는 에이전트와 사람을 위한 안내.
+
+## 목적과 범위
+
+OFS(Open Factory Spec) v0.2.0 **학습 프로젝트**. 현재 범위(P0)는 파서 + 검증기이며 런타임이 아니다.
+범위를 넓히기 전에 사용자에게 먼저 묻는다(미니 런타임, 대시보드, 컨테이너/VM 환경은 모두 보류 상태).
+
+## 명령
+
+```powershell
+uv sync
+uv run pytest -q
+uv run sglab validate templates/memo-app
+uv run sglab validate factory               # 운영 팩토리
+uv run python tools/materialize_broken.py   # tests/fixtures/broken 재생성
+```
+
+## 규칙
+
+- **언어:** 식별자는 영어, 주석·docstring·문서는 한국어. OFS 용어(worker, blueprint 등)는 원문 유지.
+- **테스트 먼저:** 새 규칙은 실패하는 테스트부터 쓴다. 정상 샘플(`templates/memo-app`)은 항상 진단 0건이어야 한다.
+- **스키마 사본 수정 금지:** `src/sglab/ofs_schemas/*.json` 은 원본이다. 스펙이 모호하면 코드로 덮어쓰지 말고
+  `docs/decisions.md` 에 결정을 기록한다.
+- **스키마와 불변식 분담:** 스키마가 이미 잡는 규칙은 `invariants.py` 에서 다시 검사하지 않는다(중복 보고 방지).
+- **스펙 밖 검사:** 스펙에 없는 검사는 진단의 `spec` 을 `ext` 로 표시하고 보통 `warning` 으로 둔다.
+- **샘플 변경 시:** `templates/memo-app` 을 고치면 `tools/materialize_broken.py` 를 다시 실행한다.
+- 비밀 값은 어떤 파일에도 쓰지 않는다(OFS 는 비밀의 **이름**만 적는다).
+
+## 환경 주의
+
+- Windows 네이티브, 격리 없음. 프로젝트 폴더는 `C:\Cloud Files\sglab` 이다(OneDrive 밖).
+- 이 노트북에서 `uv sync` 가 하드링크 오류(os error 396)나 "다른 프로세스가 사용 중"(os error 32)으로 실패하면 `uv sync --no-cache` 로 설치한다. `pyproject.toml` 의 `link-mode = "copy"` 는 이 때문에 설정했다.
+- 후속 단계에서 Claude Code CLI 를 자동 실행하려면 권한 모드, 타임아웃, 작업 폴더 제한을 **먼저** 정한다
+  (격리가 없으므로 에이전트는 사용자 계정 권한으로 돈다).
+
+## 구조
+
+`parse.py`(형식) → `loader.py`(트리) → `schema_validate.py`(파일 단위) → `invariants.py` + `blueprint.py`(파일 사이).
+진입점은 `validate.py`, CLI 는 `cli.py`. 자세한 표는 README 참고.

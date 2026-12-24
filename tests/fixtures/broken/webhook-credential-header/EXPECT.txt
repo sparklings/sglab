@@ -1,0 +1,2 @@
+inv.webhook-header-credential
+deliveryIdHeader 가 자격 증명 헤더(Authorization)다(SPEC §5.6).

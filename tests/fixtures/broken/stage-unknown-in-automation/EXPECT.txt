@@ -1,0 +1,2 @@
+inv.stage-unknown
+automation 이 blueprint 에 없는 stage 를 지정한다(SPEC §5.4).

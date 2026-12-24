@@ -1,0 +1,74 @@
+schemaVersion: "0.2.0"
+name: memo-app
+description: Flask + SQLite 메모 앱(CRUD)을 triage -> spec -> implement -> review 순서로 개발하는 팩토리.
+
+# 별도의 코드 저장소를 쓰지 않는다. 코드는 작업 폴더에만 존재한다.
+repositories: []
+
+workerDefaults:
+  model: claude-sonnet-5-5
+  runner: windows-local
+
+scorerDefaults:
+  model: claude-haiku-5-5
+  runner: windows-local
+
+blueprint:
+  worker: foreman
+  start:
+    to: triage
+  stages:
+    triage:
+      worker: triager
+      outputs: 변경 범위, 영향 받는 파일, 스펙 문서가 필요한지 여부.
+      prompt:
+        file: stages/triage.md
+      to:
+        - stage: spec
+          when: 새 기능이거나 SQLite 스키마 또는 공개 API가 바뀌는 경우.
+        - stage: implement
+          when: 범위가 작고 명확해서 스펙이 필요 없는 변경.
+        - stage: handoff
+          when: 단순 질문이거나 요청이 불분명해 바로 답할 수 있는 경우.
+
+    spec:
+      worker: spec-writer
+      inputs: triage 결과.
+      outputs: 스펙 문서와 검증 계획.
+      prompt:
+        file: stages/spec.md
+      gates:
+        schema_signoff:
+          when: SQLite 스키마나 공개 API 계약이 바뀌는 경우.
+          prompt: 스펙을 검토하고 스키마/API 변경을 승인할지 결정하세요.
+          outputs: "'approved'(진행) 또는 'revise'(피드백 포함)"
+      to:
+        - stage: spec
+          when: 게이트나 요청자가 'revise'로 응답한 경우. 계속 수정한다.
+        - stage: implement
+          when: 스펙이 승인되어 구현할 수 있는 경우.
+
+    implement:
+      worker: implementer
+      inputs: triage 결과와 승인된 스펙(있다면).
+      outputs: 변경 요약과 pytest 결과.
+      prompt:
+        file: stages/implement.md
+      to: review
+
+    review:
+      worker: reviewer
+      inputs: 변경 요약과 테스트 결과.
+      outputs: 승인 또는 수정 요청 목록.
+      prompt:
+        file: stages/review.md
+      to:
+        - stage: implement
+          when: 수정이 필요하다고 판단한 경우.
+        - stage: handoff
+          when: 수정 없이 통과한 경우.
+
+    handoff:
+      worker: foreman
+      prompt: 결과를 요청자에게 요약해서 알리고, 변경된 파일 목록을 첨부한다.
+      to: end

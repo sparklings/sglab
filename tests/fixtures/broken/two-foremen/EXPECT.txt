@@ -1,0 +1,2 @@
+inv.foreman-count
+foreman 이 2명이다. 유효한 foreman 은 정확히 1명이어야 한다(SPEC §5.2).

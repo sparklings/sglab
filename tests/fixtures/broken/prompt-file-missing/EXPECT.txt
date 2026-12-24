@@ -1,0 +1,2 @@
+bp.prompt-file-missing
+stage 의 prompt.file 이 가리키는 stages/review.md 가 없다(SPEC §5.3).

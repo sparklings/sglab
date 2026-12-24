@@ -1,0 +1,2 @@
+parse.duplicate-key
+factory.yaml 에 name 키가 두 번 나온다. PyYAML 은 조용히 덮어쓰지만 SPEC §3 은 거부를 요구한다.

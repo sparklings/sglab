@@ -1,0 +1,35 @@
+# Changelog
+
+형식은 [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/)를 따른다.
+
+## [Unreleased]
+
+### Changed
+- 프로젝트 폴더를 `C:\Cloud Files\OneDrive\sglab` 에서 `C:\Cloud Files\sglab` 로 옮겼다(OneDrive 밖). `.venv` 는 새 위치에서 다시 만들었고 `uv` 는 `link-mode = "copy"` 로 설정했다.
+- 운영 팩토리 `factory/` 를 `templates/memo-app` 복사본으로 만든 뒤 메모 앱(Flask + SQLite, CRUD, 코드 저장소 없음)용으로 고쳤다.
+  GitHub·CI 전제의 automations, webhooks, benchmarks 를 제거하고 `repositories: []` 로 두었으며, 폴더 구조 스킬 `memo-app-layout` 을 추가했다.
+- 폴더 정리: `examples/memo-app` 은 `templates/memo-app`(복사해서 쓰는 기준 팩토리)으로, `examples/broken` 은 `tests/fixtures/broken`(시험용 입력)으로 옮겼다. `workspace/`(sglab 으로 개발하는 코드, git 제외)를 만들었다.
+- 결과물 확인 포트를 TCP 4000 으로 정했다(80 은 쓰지 않는다).
+- 운영 방향을 문서에 반영: 프로젝트는 하나만 운영하고 운영 팩토리 폴더는 `factory/` 로 한다. 웹서비스는 3944, 결과물은 80 포트(`docs/README.md`, `docs/scope.md`, `docs/authoring-guide.md`).
+- `docs/spec-gaps.md` 를 `docs/decisions.md`(구현한 해석, ID D1~D18)와 `docs/scope.md`(보류·범위 밖)로 나누어 다시 썼다.
+  `docs/overview.md` 는 `docs/README.md` 에 통합했다.
+
+### Added
+- 문서 보강: `docs/` 에 README(개요 겸 색인), tutorial, usage, authoring-guide, diagnostics, architecture, decisions, scope.
+
+### Fixed
+- 파싱에 실패한 파일이 있으면 파일 간 검사(invariants, blueprint)를 건너뛰고 `inv.skipped-parse-errors`(info, ext)로 알린다.
+  이전에는 factory.yaml 중복 키 하나가 "blueprint 없음" 계열의 거짓 오류 3건을 연쇄로 만들었다.
+- `parse.duplicate-key` 메시지에서 ruamel 내부 표기(`<unicode string>`)와 중간 잘림을 제거했다.
+
+## [0.1.0] - 2026-12-24
+
+### Added
+- OFS v0.2.0 파서: YAML(중복 키 거부, YAML 1.2)과 Markdown frontmatter, CRLF/BOM 정규화.
+- 팩토리 트리 로더: SPEC §2 디렉터리 구조 발견, `@alias/name` 직접 가져오기 덮어쓰기, 심볼릭 링크 건너뛰기.
+- 파일 단위 JSON Schema(2020-12) 검증. 원본 스키마 사본은 `src/sglab/ofs_schemas/`(커밋 `131a6e0`).
+- SPEC §5 크로스파일 불변식(foreman, 참조 존재, 이름 유일성, requiredRepos, 스코어러 label, 벤치마크 task 일치 등).
+- Blueprint 그래프 검증(end 도달성, stage 이름 유일성, 워커 포함 순환, prompt 파일 경계).
+- `sglab validate` CLI(text/json 출력, `--strict`, `-v`, 종료 코드 0/1/2).
+- 정상 샘플 `examples/memo-app` 과 결함별 예제 10개 `examples/broken/`.
+- 스펙의 모호·누락 항목과 결정을 기록한 `docs/spec-gaps.md`.

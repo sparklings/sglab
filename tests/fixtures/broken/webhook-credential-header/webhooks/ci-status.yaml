@@ -1,0 +1,5 @@
+authMode: signature
+signatureScheme: github
+secretName: CI_WEBHOOK_SECRET
+deliveryIdHeader: Authorization
+enabled: true

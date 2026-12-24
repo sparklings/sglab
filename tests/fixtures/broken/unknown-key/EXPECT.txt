@@ -1,0 +1,2 @@
+schema.additionalProperties
+worker.md 에 스키마에 없는 키(bogus)가 있다. 확장은 x- 접두 키만 허용된다(SPEC §1).

@@ -1,0 +1,2 @@
+bp.end-unreachable
+handoff 가 end 대신 review 로 돌아가서 어떤 경로로도 end 에 닿지 못한다(SPEC §5.3).
