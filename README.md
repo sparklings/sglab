@@ -6,6 +6,7 @@ Open Factory Spec(OFS) v0.2.0을 **직접 구현하며 배우는** 학습 프로
 - 기준 명세: <https://github.com/warpdotdev/open-factory-spec> (MIT, 커밋 `131a6e0`)
 - 환경: Windows 네이티브, Python 3.14(uv), 격리 없음(신뢰하는 학습 코드 전제)
 - 이 프로젝트는 **런타임이 아닙니다.** 워커를 실행하지 않고 파일 트리가 스펙에 맞는지만 확인합니다.
+  다만 `sglab simulate` 는 시나리오대로 blueprint 를 따라가 보는 **미니 런타임**입니다(에이전트는 실행하지 않음).
 
 ## 빠른 시작
 
@@ -16,6 +17,7 @@ uv run sglab validate templates/memo-app        # 정상 샘플: 오류 0
 uv run sglab validate tests/fixtures/broken/two-foremen   # 깨진 샘플: 오류 1, 종료 코드 1
 uv run sglab validate <경로> --format json     # 기계가 읽는 출력
 uv run sglab validate <경로> --strict -v       # 경고도 실패로, 정보도 표시
+uv run sglab simulate factory --scenario tests/fixtures/scenarios/memo-app-revise.yaml   # blueprint 따라가기
 ```
 
 종료 코드: `0` 통과 · `1` 검증 오류(`--strict`면 경고 포함) · `2` 검증을 수행하지 못함.

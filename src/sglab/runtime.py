@@ -1,0 +1,182 @@
+"""미니 런타임: 시나리오에 따라 blueprint 를 따라가 보는 시뮬레이터. (docs/decisions.md D19~D22)
+
+**에이전트를 실행하지 않는다.** 각 stage 에서 일어나는 일은 방문 기록뿐이며 worker 는 이름만 남긴다.
+OFS 스펙은 전이 선택(`when` 은 자연어)과 게이트 응답의 처리를 정하지 않으므로,
+분기는 시나리오 파일이 미리 정해 준 선택을 **순서대로** 소비해서 결정한다.
+
+범위: 루트 scope 의 leaf stage 만 지원한다. 인라인 중첩 scope 와 공유 blueprint(`extends`)를
+만나면 `unsupported` 로 멈춘다(조용히 틀리게 돌지 않는다).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from .context import as_dict, as_list
+from .diagnostics import OfsParseError
+from .parse import parse_yaml_mapping
+from .validate import validate_factory
+
+END = "end"
+START = "start"
+DEFAULT_MAX_STEPS = 50
+
+# 종료 상태: completed | stuck | invalid-choice | step-limit | unsupported
+Status = str
+
+
+class ScenarioError(Exception):
+    """시뮬레이션을 시작할 수 없는 입력 오류(시나리오 형식, 팩토리 검증 오류)."""
+
+
+@dataclass
+class Scenario:
+    """분기와 게이트 응답을 미리 정해 둔 입력.
+
+    transitions: stage 이름(또는 `start`) -> 그 stage 를 떠날 때마다 순서대로 소비할 대상 목록.
+    gates: 게이트 이름 -> 방문할 때마다 순서대로 소비할 응답 목록.
+    """
+
+    transitions: dict[str, list[str]] = field(default_factory=dict)
+    gates: dict[str, list[str]] = field(default_factory=dict)
+    max_steps: int = DEFAULT_MAX_STEPS
+
+    @classmethod
+    def load(cls, path: str | Path) -> Scenario:
+        try:
+            data = parse_yaml_mapping(Path(path).read_text(encoding="utf-8"))
+        except (OSError, OfsParseError) as err:
+            raise ScenarioError(f"시나리오를 읽지 못했습니다: {err}") from err
+        unknown = set(data) - {"transitions", "gates", "maxSteps"}
+        if unknown:
+            raise ScenarioError(f"알 수 없는 시나리오 키: {', '.join(sorted(unknown))}")
+        max_steps = data.get("maxSteps", DEFAULT_MAX_STEPS)
+        if not isinstance(max_steps, int) or isinstance(max_steps, bool) or max_steps < 1:
+            raise ScenarioError("maxSteps 는 1 이상의 정수여야 합니다.")
+        return cls(
+            transitions=_string_lists(data.get("transitions"), "transitions"),
+            gates=_string_lists(data.get("gates"), "gates"),
+            max_steps=max_steps,
+        )
+
+
+def _string_lists(value: Any, name: str) -> dict[str, list[str]]:
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ScenarioError(f"{name} 는 매핑이어야 합니다.")
+    out: dict[str, list[str]] = {}
+    for key, items in value.items():
+        if not isinstance(items, list) or not all(isinstance(i, str) for i in items):
+            raise ScenarioError(f"{name}.{key} 는 문자열 목록이어야 합니다.")
+        out[key] = list(items)
+    return out
+
+
+@dataclass
+class Step:
+    stage: str
+    worker: str
+    gates: dict[str, str] = field(default_factory=dict)  # 이 방문에서 받은 게이트 응답
+    chosen: str | None = None  # 이 stage 를 떠나며 고른 대상(end 포함)
+
+
+@dataclass
+class Trace:
+    status: Status = "completed"
+    message: str = ""
+    steps: list[Step] = field(default_factory=list)
+
+    def format(self) -> str:
+        lines = []
+        for i, s in enumerate(self.steps, 1):
+            gates = "".join(f"  [gate {k}={v}]" for k, v in s.gates.items())
+            lines.append(f"{i:>3}. {s.stage} ({s.worker}){gates}  -> {s.chosen or '?'}")
+        tail = f"상태: {self.status}" + (f" — {self.message}" if self.message else "")
+        return "\n".join([*lines, tail])
+
+
+def _candidates(to: Any) -> list[str]:
+    if isinstance(to, str):
+        return [to]
+    names = [e["stage"] for e in as_list(to) if isinstance(e, dict) and isinstance(e.get("stage"), str)]
+    return list(dict.fromkeys(names))  # 중복 제거, 순서 유지
+
+
+class _Stop(Exception):
+    """시뮬레이션을 끝내는 비정상 종료(내부용)."""
+
+    def __init__(self, status: Status, message: str):
+        super().__init__(message)
+        self.status = status
+
+
+class _Cursor:
+    """시나리오의 선택 목록을 순서대로 소비한다."""
+
+    def __init__(self, scenario: Scenario):
+        self._transitions = {k: list(v) for k, v in scenario.transitions.items()}
+        self._gates = {k: list(v) for k, v in scenario.gates.items()}
+
+    def choose(self, key: str, to: Any) -> str:
+        """문자열 `to` 는 무조건 전이, 목록은 시나리오가 고른다."""
+        if isinstance(to, str):
+            return to
+        candidates = _candidates(to)
+        queue = self._transitions.get(key)
+        if not queue:
+            raise _Stop("stuck", f"'{key}' 에서 다음 stage 를 고를 시나리오 항목이 없습니다(후보: {', '.join(candidates)}).")
+        picked = queue.pop(0)
+        if picked not in candidates:
+            raise _Stop("invalid-choice", f"'{key}' 의 선택 '{picked}' 은(는) 후보({', '.join(candidates)})에 없습니다.")
+        return picked
+
+    def gate_response(self, name: str) -> str | None:
+        queue = self._gates.get(name)
+        return queue.pop(0) if queue else None
+
+
+def simulate(root: str | Path, scenario: Scenario) -> Trace:
+    """`root` 팩토리의 blueprint 를 시나리오대로 따라간다.
+
+    검증 오류가 있는 팩토리는 거부한다(그래프가 깨진 채 따라가면 결과를 믿을 수 없다).
+    """
+    result = validate_factory(root)
+    if not result.ok:
+        raise ScenarioError(
+            f"팩토리에 검증 오류 {result.count('error')}건이 있어 실행하지 않습니다. 먼저 `sglab validate` 로 고치세요."
+        )
+    factory = result.tree.factory
+    blueprint = as_dict(as_dict(factory.data if factory else {}).get("blueprint"))
+    trace = Trace()
+    try:
+        _walk(blueprint, scenario, trace)
+    except _Stop as stop:
+        trace.status, trace.message = stop.status, str(stop)
+    return trace
+
+
+def _walk(blueprint: dict, scenario: Scenario, trace: Trace) -> None:
+    if "extends" in blueprint:
+        raise _Stop("unsupported", "공유 blueprint(extends)는 지원하지 않습니다.")
+    stages = as_dict(blueprint.get("stages"))
+    cursor = _Cursor(scenario)
+
+    current = cursor.choose(START, as_dict(blueprint.get("start")).get("to"))
+    while current != END:
+        if len(trace.steps) >= scenario.max_steps:
+            raise _Stop("step-limit", f"{scenario.max_steps}단계를 넘어서 멈췄습니다(순환이 끝나지 않음).")
+        stage = as_dict(stages.get(current))
+        if "stages" in stage or "extends" in stage:
+            raise _Stop("unsupported", f"stage '{current}' 은(는) 중첩 scope 또는 extends 라서 지원하지 않습니다.")
+
+        step = Step(stage=current, worker=str(stage.get("worker", "")))
+        trace.steps.append(step)
+        for gate in as_dict(stage.get("gates")):
+            response = cursor.gate_response(gate)
+            if response is not None:
+                step.gates[gate] = response
+
+        current = step.chosen = cursor.choose(current, stage.get("to"))

@@ -30,6 +30,28 @@ uv run sglab validate <팩토리 루트> [--format text|json] [--strict] [-v]
 | `--strict` | 경고(warning)도 실패로 취급 |
 | `-v`, `--verbose` | 정보(info) 진단도 표시. 기본은 숨기고 건수만 알린다 |
 
+## simulate: blueprint 따라가 보기
+
+```
+uv run sglab simulate <팩토리 루트> --scenario <시나리오.yaml>
+```
+
+에이전트는 실행하지 않는다. 분기와 게이트 응답을 **시나리오 파일**이 미리 정하고, 방문 경로를 출력한다.
+예제: `tests/fixtures/scenarios/memo-app-revise.yaml`.
+
+```yaml
+transitions:               # stage(또는 start)를 떠날 때마다 앞에서부터 하나씩 소비
+  triage: [spec]
+  spec: [spec, implement]
+  review: [implement, handoff]
+gates:                     # 게이트가 있는 stage 를 방문할 때마다 하나씩 소비(기록만 함)
+  schema_signoff: [revise, approved]
+maxSteps: 30               # 전체 방문 상한(기본 50)
+```
+
+`to` 가 문자열인 stage 는 시나리오에 적지 않아도 된다. 종료 상태는 `completed`, `stuck`(고를 항목 없음), `invalid-choice`(후보 밖),
+`step-limit`, `unsupported`(중첩 scope·extends)다. 종료 코드는 `completed` 면 0, 그 밖은 1, 입력 오류(시나리오 형식, 팩토리 검증 오류)는 2.
+
 ## 종료 코드
 
 | 코드 | 뜻 |
@@ -37,6 +59,8 @@ uv run sglab validate <팩토리 루트> [--format text|json] [--strict] [-v]
 | 0 | 오류 없음 (`--strict` 이면 경고도 없음) |
 | 1 | 검증 오류 발견 (`--strict` 이면 경고 포함) |
 | 2 | 검증을 수행하지 못함 (경로가 디렉터리가 아님 등). 사유는 stderr |
+
+`validate` 기준이다. `simulate` 의 종료 코드는 위 절을 본다.
 
 스크립트나 CI 에서는 종료 코드로 판정한다.
 

@@ -33,6 +33,7 @@ sglab validate <루트>
 | `invariants.py` | SPEC §5 의 **파일 사이** 규칙. factory, worker, automation, webhook, scorer, benchmark 별 함수 | 스키마가 잡는 규칙 재검사 |
 | `blueprint.py` | blueprint 그래프 분석(이름 유일성, 전이 대상, end 도달성, 워커 포함 순환, prompt 파일) | |
 | `validate.py` | 위 단계를 묶는 진입점. 파싱 실패가 있으면 3단계를 건너뜀 | |
+| `runtime.py` | 미니 런타임. 검증을 통과한 팩토리의 blueprint 를 시나리오대로 따라가며 방문 기록(`Trace`)을 만든다 | 에이전트 실행, 중첩 scope·`extends` |
 | `diagnostics.py` | `Diagnostic`(심각도, 코드, 메시지, 파일, 위치, SPEC 절)과 `OfsParseError` | |
 | `cli.py`, `__main__.py` | 명령줄. 콘솔 출력을 UTF-8 로 맞춘다 | |
 | `ofs_schemas/` | 업스트림 스키마 원본 사본. **수정 금지** | |
@@ -83,6 +84,7 @@ OFS 스키마에는 `$id` 가 없고 상대 `$ref` 를 쓴다. `schema_validate.
 | `tests/test_invariants.py` | 파일 사이 규칙 |
 | `tests/test_cascade.py` | 파싱 실패가 연쇄 오류를 만들지 않음 |
 | `tests/test_cli.py` | 출력, 종료 코드, JSON |
+| `tests/test_runtime.py` | 미니 런타임(시나리오, 전이·게이트·상한, `simulate` CLI) |
 | `tests/test_broken_examples.py` | `tests/fixtures/broken/*` 가 기대 코드를 낸다 |
 | `tests/helpers.py`, `conftest.py` | `memo_app`, `factory_copy` 픽스처와 `mutate_yaml`, `mutate_md`, `edit_text`, `codes` |
 
@@ -112,5 +114,5 @@ OFS 스키마에는 `$id` 가 없고 상대 `$ref` 를 쓴다. `schema_validate.
 
 ## 범위 밖 (아직 하지 않음)
 
-워커 실행, blueprint 시뮬레이터, 지정 폴더 배포·테스트·삭제, 웹 대시보드. 범위를 넓히기 전에 먼저 정한다:
+워커 실행, 지정 폴더 배포·테스트·삭제, 웹 대시보드. (blueprint 시뮬레이터는 `runtime.py` 로 구현함) 범위를 넓히기 전에 먼저 정한다:
 권한 모드, 타임아웃, 작업 폴더 제한(격리가 없으므로 에이전트는 사용자 계정 권한으로 돈다).

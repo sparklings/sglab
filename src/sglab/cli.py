@@ -1,9 +1,9 @@
-"""명령줄: `sglab validate <팩토리 루트>`.
+"""명령줄: `sglab validate <팩토리 루트>`, `sglab simulate <팩토리 루트> --scenario <파일>`.
 
 종료 코드(Warp 의 검증 스크립트와 같은 관례):
-  0  오류 없음 (--strict 이면 경고도 없음)
-  1  검증 오류 발견
-  2  검증을 수행하지 못함(경로 오류 등)
+  0  오류 없음 (--strict 이면 경고도 없음) / simulate: end 에 도달
+  1  검증 오류 발견 / simulate: end 에 도달하지 못함
+  2  검증을 수행하지 못함(경로 오류 등) / simulate: 시나리오·팩토리 입력 오류
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ import json
 import sys
 from pathlib import Path
 
+from .runtime import Scenario, ScenarioError, simulate
 from .validate import validate_factory
 
 
@@ -46,6 +47,16 @@ def _cmd_validate(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_simulate(args: argparse.Namespace) -> int:
+    try:
+        trace = simulate(args.root, Scenario.load(args.scenario))
+    except (ScenarioError, FileNotFoundError) as err:
+        print(f"실행하지 못했습니다: {err}", file=sys.stderr)
+        return 2
+    print(trace.format())
+    return 0 if trace.status == "completed" else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="sglab", description="Open Factory Spec v0.2.0 학습용 검증기")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -55,6 +66,10 @@ def build_parser() -> argparse.ArgumentParser:
     v.add_argument("--strict", action="store_true", help="경고도 실패로 취급")
     v.add_argument("-v", "--verbose", action="store_true", help="정보(info) 진단도 표시")
     v.set_defaults(func=_cmd_validate)
+    s = sub.add_parser("simulate", help="시나리오대로 blueprint 를 따라가 본다(에이전트는 실행하지 않음)")
+    s.add_argument("root", type=Path, help="factory.yaml 이 있는 디렉터리")
+    s.add_argument("--scenario", type=Path, required=True, help="분기와 게이트 응답을 적은 YAML")
+    s.set_defaults(func=_cmd_simulate)
     return parser
 
 
