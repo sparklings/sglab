@@ -2,30 +2,32 @@
 
 sglab 은 **Open Factory Spec(OFS) v0.2.0 을 직접 구현하며 배우는 학습 프로젝트**다.
 OFS 팩토리 디렉터리를 읽고 스펙에 맞는지 검사해 **진단(diagnostic)** 으로 알려 주는 명령줄 도구 `sglab validate` 를 만든다.
-현재 범위(P0)는 **파서 + 검증기**이며, 워커를 실행하는 런타임이 아니다.
+범위는 **파서 + 검증기**(P0)와, blueprint 를 따라가 보는 **미니 런타임**(`sglab simulate`, `sglab explore`)이다. 워커(에이전트)는 실행하지 않는다.
 
 ## 문서 지도
 
 | 순서 | 문서 | 이럴 때 읽는다 |
 |---|---|---|
 | 1 | 이 문서 | 프로젝트와 OFS 가 무엇인지, 용어와 결정 사항을 알고 싶을 때 |
-| 2 | [tutorial.md](tutorial.md) | 직접 손으로 따라 해 보고 싶을 때 (약 20분) |
-| 3 | [usage.md](usage.md) | 명령 옵션, 종료 코드, JSON 출력 형식을 찾을 때 |
+| 2 | [tutorial.md](tutorial.md) | 직접 손으로 따라 해 보고 싶을 때 (약 40분. 검증, 고장 내 보기, simulate·explore) |
+| 3 | [usage.md](usage.md) | `validate`·`simulate`·`explore` 옵션, 종료 코드, JSON 출력 형식을 찾을 때 |
 | 4 | [authoring-guide.md](authoring-guide.md) | 내 팩토리를 만들고 파일을 어디에 둘지 궁금할 때 |
 | 5 | [diagnostics.md](diagnostics.md) | 진단 코드가 나왔는데 뜻과 해결법을 찾을 때 |
-| 6 | [architecture.md](architecture.md) | 검증기 소스를 읽거나 고치려 할 때 |
+| 6 | [architecture.md](architecture.md) | 검증기·미니 런타임 소스를 읽거나 고치려 할 때 |
 | 7 | [decisions.md](decisions.md) | 스펙이 답을 주지 않아 우리가 내린 해석을 확인할 때 |
-| 8 | [scope.md](scope.md) | 검증기가 하지 않는 것, 보류한 결정, 범위 밖 항목을 확인할 때 |
+| 8 | [scope.md](scope.md) | sglab 이 하지 않는 것, 보류한 결정, 범위 밖 항목을 확인할 때 |
 
 ## sglab 이 하는 일, 하지 않는 일
 
 | 하는 일 | 하지 않는 일 |
 |---|---|
-| 팩토리 디렉터리 읽기, 형식 검사, 파일 사이 규칙 검사 | 워커(에이전트) 실행, 이슈 처리, 코드 배포 |
+| 팩토리 디렉터리 읽기, 형식 검사, 파일 사이 규칙 검사(`validate`) | 워커(에이전트) 실행, 이슈 처리, 코드 배포 |
 | 어디가 왜 틀렸는지 코드와 위치로 알려 주기 | 자동 수정 |
+| blueprint 를 시나리오·정책대로 따라가 방문 경로 출력(`simulate`, 중첩 scope 포함) | `when` 의 자연어 판단, 공유 blueprint(`extends`) 해석 |
+| 모든 경로·순환·막다른 stage·도달 불가 stage 분석(`explore`) | |
 
-"런타임"(팩토리를 실제로 돌리는 실행 엔진)은 아직 만들지 않았다. 범위를 넓히기 전에 먼저 결정한다.
-미니 런타임, 대시보드, 컨테이너·VM 환경은 모두 보류 상태다([scope.md](scope.md)).
+미니 런타임은 **에이전트 없이** blueprint 만 따라간다. 분기는 시나리오 파일이 정하고, 규칙은 [decisions.md](decisions.md) 의 D19~D25 에 있다.
+에이전트를 실제로 돌리는 실행 엔진, 대시보드, 컨테이너·VM 환경은 아직 만들지 않았고 보류 상태다. 범위를 넓히기 전에 먼저 결정한다([scope.md](scope.md)).
 
 ## OFS 란
 
@@ -77,7 +79,7 @@ Warp Factories 는 Warp 의 상용 런타임이다. 공식 예제는 `schemaVers
 | 스택 | Python 3.14(uv), 추후 Flask, SQLite |
 | 언어 | 식별자는 영어, 주석·문서는 한국어, OFS 용어는 원문 |
 | 소스 위치 | `C:\Cloud Files\sglab` (OneDrive 밖) |
-| 현재 단계 | **P0: 파서 + 검증기** |
+| 현재 단계 | **P0: 파서 + 검증기** 완료, **미니 런타임**(`simulate`, `explore`, 에이전트 실행 없음) 구현 |
 | 운영 방향 | sglab 을 상시 운용하는 웹서비스(TCP **3944**)로 확장한다. 여러 개발자가 요구사항을 등록하고, **승인된 작업**이 완료될 때까지 팩토리 방식으로 진행하며, 결과물은 폴더 또는 TCP 포트(**4000**)로 확인한다. 아직 구현하지 않았다 |
 | 프로젝트 수 | **하나**. OFS 에 다중 프로젝트 개념이 없으므로 sglab 도 프로젝트 하나만 운영한다. 운영 팩토리는 `factory/`(팩토리 루트) |
 | 런타임 데이터 | 프로젝트 폴더(`C:\Cloud Files\sglab`) 안. 경로는 설정값으로 둔다 |
@@ -90,7 +92,7 @@ Warp Factories 는 Warp 의 상용 런타임이다. 공식 예제는 `schemaVers
 |---|---|
 | `src/sglab/` | 검증기 코드와 OFS 스키마 사본(`ofs_schemas/`). 팩토리 정의는 들어 있지 않다 |
 | `templates/` | **기준점.** 이 폴더의 팩토리(`templates/memo-app`)를 **복사해서** 쓴다. 직접 고치지 않는다 |
-| `tests/fixtures/` | 시험용 입력. `broken/` 은 결함을 하나씩 넣은 고장 팩토리 10개 |
+| `tests/fixtures/` | 시험용 입력. `broken/` 은 결함을 하나씩 넣은 고장 팩토리 10개, `scenarios/` 는 `simulate` 용 시나리오 예제 |
 | `factory/` | 운영 팩토리 정의(OFS 파일). 프로젝트는 하나만 운영하므로 `factory/` 자체가 팩토리 루트다. `templates/memo-app` 을 복사해 만든 뒤 메모 앱(CRUD) 프로젝트에 맞게 고쳤다 |
 | `workspace/` | sglab 으로 개발하는 코드가 생기는 곳. git 에서 제외한다 |
 
@@ -101,7 +103,9 @@ Warp 의 예제 저장소도 예제 디렉터리를 통째로 복사해 자기 �
 
 | 항목 | 상태 |
 |---|---|
-| P0 파서 + 검증기 | 완료 (테스트 122 통과, 1 skip) |
+| P0 파서 + 검증기 | 완료 |
+| 미니 런타임 | `simulate`(시나리오·정책, 중첩 scope), `explore`(모든 경로 분석) 구현. 에이전트 실행은 하지 않음 |
+| 테스트 | 185 통과, 1 skip (`uv run pytest -q`) |
 | 문서 | `docs/` 8종 |
 | 운영 팩토리 `factory/` | 메모 앱(Flask + SQLite, CRUD) 프로젝트용으로 설정함 (`sglab validate factory` 진단 0건) |
 
@@ -110,6 +114,7 @@ Warp 의 예제 저장소도 예제 디렉터리를 통째로 복사해 자기 �
 - 한국어로 쓰고, 식별자와 OFS 용어(worker, blueprint, stage 등)는 원문을 유지한다.
 - 문장은 평서형("~한다")으로 쓴다. 문서마다 첫머리에 대상과 목적을 한두 줄로 밝힌다.
 - 명령은 프로젝트 루트(`sglab/`)에서 실행하는 것을 기준으로 쓴다.
+- 줄바꿈은 LF 로 통일한다(`.gitattributes`, `.editorconfig`).
 - 코드가 바뀌어 동작이 달라지면 해당 문서와 `CHANGELOG.md` 를 같이 고친다.
 - 진단 코드를 추가하면 [diagnostics.md](diagnostics.md) 에, 스펙을 해석해야 했다면 [decisions.md](decisions.md) 에 추가한다.
 - 문서에 비밀 값을 쓰지 않는다.

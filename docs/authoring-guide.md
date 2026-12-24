@@ -109,6 +109,7 @@
 ```powershell
 uv run sglab validate <내 팩토리>        # 매번
 uv run sglab validate <내 팩토리> --strict   # 마무리할 때: 경고도 정리
+uv run sglab explore <내 팩토리>            # 흐름 점검: 막다른 stage, 순환, 도달 불가 stage
 ```
 
 ## 6. 자주 하는 실수

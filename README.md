@@ -1,12 +1,12 @@
 # sglab
 
 Open Factory Spec(OFS) v0.2.0을 **직접 구현하며 배우는** 학습 프로젝트입니다.
-현재 범위(P0)는 OFS 팩토리 디렉터리를 읽고 검증하는 **파서 + 검증기**입니다.
+범위는 OFS 팩토리 디렉터리를 읽고 검증하는 **파서 + 검증기**(P0)와, blueprint 를 따라가 보는 **미니 런타임**(`simulate`, `explore`)입니다.
 
 - 기준 명세: <https://github.com/warpdotdev/open-factory-spec> (MIT, 커밋 `131a6e0`)
 - 환경: Windows 네이티브, Python 3.14(uv), 격리 없음(신뢰하는 학습 코드 전제)
-- 이 프로젝트는 **런타임이 아닙니다.** 워커를 실행하지 않고 파일 트리가 스펙에 맞는지만 확인합니다.
-  다만 `sglab simulate` 는 시나리오대로 blueprint 를 따라가 보는 **미니 런타임**입니다(에이전트는 실행하지 않음).
+- 이 프로젝트는 **에이전트(워커)를 실행하지 않습니다.** `validate` 는 파일 트리가 스펙에 맞는지 확인하고,
+  `simulate` 는 시나리오대로 blueprint 를 따라가 보며, `explore` 는 모든 경로·순환·막다른 stage 를 분석합니다.
 
 ## 빠른 시작
 
@@ -18,21 +18,23 @@ uv run sglab validate tests/fixtures/broken/two-foremen   # 깨진 샘플: 오�
 uv run sglab validate <경로> --format json     # 기계가 읽는 출력
 uv run sglab validate <경로> --strict -v       # 경고도 실패로, 정보도 표시
 uv run sglab simulate factory --scenario tests/fixtures/scenarios/memo-app-revise.yaml   # blueprint 따라가기
+uv run sglab simulate factory --policy loop --max-steps 8   # 시나리오 없이 순환 시험(step-limit 로 멈춤)
 uv run sglab explore factory                    # 모든 경로·순환·막다른 stage 분석
 ```
 
-종료 코드: `0` 통과 · `1` 검증 오류(`--strict`면 경고 포함) · `2` 검증을 수행하지 못함.
+종료 코드(`validate`): `0` 통과 · `1` 검증 오류(`--strict`면 경고 포함) · `2` 검증을 수행하지 못함.
+`simulate`·`explore` 는 `0` 끝에 도달 · `1` 도달하지 못함 또는 막다른 stage · `2` 입력 오류. 자세한 것은 [docs/usage.md](docs/usage.md).
 
 ## 문서
 
 | 문서 | 내용 |
 |---|---|
 | [docs/README.md](docs/README.md) | 문서 지도, 프로젝트와 OFS 개요, 용어, 결정 사항 |
-| [docs/tutorial.md](docs/tutorial.md) | 따라 하는 튜토리얼 (검증, 고장 내 보기, 고치기) |
-| [docs/usage.md](docs/usage.md) | 명령 옵션, 종료 코드, JSON 출력 |
+| [docs/tutorial.md](docs/tutorial.md) | 따라 하는 튜토리얼 (검증, 고장 내 보기, 고치기, simulate·explore) |
+| [docs/usage.md](docs/usage.md) | `validate`·`simulate`·`explore` 명령 옵션, 종료 코드, JSON 출력 |
 | [docs/authoring-guide.md](docs/authoring-guide.md) | 팩토리 폴더 배치와 작성 규칙 |
 | [docs/diagnostics.md](docs/diagnostics.md) | 진단 코드 사전 |
-| [docs/architecture.md](docs/architecture.md) | 검증기 구조와 새 규칙 추가 방법 |
+| [docs/architecture.md](docs/architecture.md) | 검증기·미니 런타임 구조와 새 규칙 추가 방법 |
 | [docs/decisions.md](docs/decisions.md) | 스펙이 모호해서 내린 해석과 결정 |
 | [docs/scope.md](docs/scope.md) | 하지 않는 것, 보류한 결정, 범위 밖 항목 |
 
@@ -47,18 +49,32 @@ uv run sglab explore factory                    # 모든 경로·순환·막다�
 
 진단은 `error`(실패) · `warning` · `info`로 나뉘고, 스펙 밖 확장 검사에는 `[ext]` 표시가 붙습니다.
 
+## 미니 런타임
+
+검증을 통과한 팩토리의 blueprint 를 따라갑니다(`runtime.py`, `explore.py`). 에이전트는 실행하지 않고, 실행 의미는 [docs/decisions.md](docs/decisions.md) 의 D19~D25 에 기록했습니다.
+
+| 명령 | 하는 일 |
+|---|---|
+| `sglab simulate --scenario <파일>` | 시나리오가 정한 분기·게이트 응답대로 한 경로를 따라가 방문 경로를 출력. 중첩 scope 지원 |
+| `sglab simulate --policy first\|last\|loop` | 시나리오가 없는 분기를 정책이 대신 고름. `loop` 는 순환을 상한까지 돌려 봄 |
+| `sglab explore` | 시나리오 없이 모든 완료 경로, 순환, 막다른 stage, 도달 불가 stage 를 분석 |
+
 ## 디렉터리
 
 ```
-src/sglab/                파서·검증기 소스
+src/sglab/                파서·검증기·미니 런타임 소스
   ofs_schemas/            OFS 원본 스키마 사본(수정 금지, 출처는 SOURCE.md)
 templates/memo-app/       기준 팩토리. 복사해서 쓴다(Flask+SQLite 메모 앱)
+factory/                  운영 팩토리(templates/memo-app 을 복사해 메모 앱용으로 고침)
 tests/                    pytest
   fixtures/broken/        결함을 하나씩 주입한 고장 팩토리 10개 (EXPECT.txt 에 기대 진단 코드)
+  fixtures/scenarios/     simulate 용 시나리오 예제
 tools/                    tests/fixtures/broken 생성 스크립트
 workspace/                sglab 으로 개발하는 코드가 생기는 곳 (git 제외)
 docs/                     사용 문서와 결정 기록 (docs/README.md 에 색인)
 ```
+
+줄바꿈은 LF 로 통일했습니다(`.gitattributes`, `.editorconfig`, `.vscode/settings.json`).
 
 고장 팩토리를 고치거나 추가하려면 `tools/materialize_broken.py`의 `CASES`를 수정하고
 `uv run python tools/materialize_broken.py` 로 다시 만듭니다.
@@ -71,4 +87,5 @@ docs/                     사용 문서와 결정 기록 (docs/README.md 에 색
 
 ## 다음 단계 (아직 하지 않음)
 
-미니 런타임(blueprint 시뮬레이터, 지정 폴더 배포·테스트·삭제, Claude Code CLI 연동), Flask 대시보드.
+지정 폴더 배포·테스트·삭제, Claude Code CLI 연동(에이전트 실행), Flask 대시보드.
+에이전트 실행 전에 권한 모드, 타임아웃, 작업 폴더 제한을 먼저 정해야 합니다.

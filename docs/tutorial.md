@@ -1,10 +1,14 @@
-# 튜토리얼: 팩토리를 검증하고 일부러 고장 내 보기
+# 튜토리얼: 팩토리를 검증하고, 고장 내 보고, 따라가 보기
 
-약 20분. 끝나면 다음을 할 수 있다.
+약 40분. 끝나면 다음을 할 수 있다.
 
 - 팩토리 디렉터리를 읽고 구조를 설명한다.
 - `sglab validate` 로 검증하고 출력을 해석한다.
 - 오류를 직접 만들고, 진단 코드를 보고 고친다.
+- `sglab simulate` 로 blueprint 를 시나리오대로 따라가 보고, 멈추는 경우를 읽는다.
+- `sglab explore` 로 모든 경로·순환·막다른 stage 를 분석하고, `validate` 와의 차이를 설명한다.
+
+1~9단계는 검증, 10~12단계는 blueprint 를 따라가 보는 미니 런타임이다(에이전트는 실행하지 않는다).
 
 모든 명령은 프로젝트 루트(`sglab/`)의 PowerShell 에서 실행한다. 사전 지식은 [README.md](README.md) 의 용어 표만 읽으면 충분하다.
 
@@ -151,15 +155,101 @@ uv run sglab validate $work --strict
 예: worker 에 `extends: warp/core/task-worker@^1` 같은 공유 참조를 넣으면 `inv.shared-unresolved` 경고가 나온다.
 경고가 필요한 이유와 규칙은 [usage.md](usage.md) 의 심각도 절을 본다.
 
-## 10단계: 정리
+## 10단계: simulate — 시나리오대로 blueprint 따라가기
+
+지금까지는 파일이 **맞는지**만 봤다. 이제 blueprint 를 **따라가 본다**. 에이전트는 실행하지 않는다.
+`when` 이 자연어라서 기계가 어느 분기가 참인지 모르므로, 분기는 **시나리오 파일**이 미리 정한다.
+
+```powershell
+Get-Content tests\fixtures\scenarios\memo-app-revise.yaml
+uv run sglab simulate templates\memo-app --scenario tests\fixtures\scenarios\memo-app-revise.yaml
+```
+
+기대 출력(8단계, 종료 코드 0):
+
+```
+  1. triage (triager)  -> spec
+  2. spec (spec-writer)  [gate schema_signoff=revise]  -> spec
+  3. spec (spec-writer)  [gate schema_signoff=approved]  -> implement
+  4. implement (implementer)  -> review
+  5. review (reviewer)  -> implement
+  6. implement (implementer)  -> review
+  7. review (reviewer)  -> handoff
+  8. handoff (foreman)  -> end
+상태: completed
+```
+
+시나리오의 목록은 stage 를 **떠날 때마다 앞에서부터 하나씩** 소비된다. `spec: [spec, implement]` 는 "처음엔 스펙을 고치고(`revise`), 다음엔 구현으로 간다"는 뜻이다.
+`to` 가 문자열인 stage(`implement`)는 시나리오에 적지 않아도 된다.
+
+**멈추는 경우를 일부러 만들어 본다.** 임시 시나리오로 `review` 의 선택을 빼 본다.
+
+```powershell
+$s = "$env:TEMP\sglab-scn.yaml"
+Set-Content $s "transitions:`n  triage: [implement]`n" -Encoding UTF8
+uv run sglab simulate templates\memo-app --scenario $s
+$LASTEXITCODE        # 1
+```
+
+`상태: stuck` 과 함께 "`review` 에서 다음 stage 를 고를 시나리오 항목이 없습니다(후보: implement, handoff)" 가 나온다.
+후보에 없는 선택(`triage: [review]`)을 적으면 `invalid-choice` 다. 종료 상태 전체는 [usage.md](usage.md) 의 simulate 절에 있다.
+
+## 11단계: 정책으로 순환 시험하기
+
+시나리오를 쓰지 않고, 비어 있는 분기를 **정책**이 대신 고르게 한다.
+
+```powershell
+uv run sglab simulate templates\memo-app --policy last
+uv run sglab simulate templates\memo-app --policy loop --max-steps 8
+```
+
+- `--policy last` 는 항상 마지막 후보를 골라 `triage → handoff → end` 로 바로 끝난다(종료 코드 0).
+- `--policy loop` 는 **이미 지난 stage 로 되돌아가는 간선**을 우선한다. `spec` 이 자기 자신으로 돌아가는 수정 루프에 갇혀
+  `상태: step-limit … 반복된 stage: spec×7` 로 멈춘다(종료 코드 1).
+
+OFS 스펙에는 순환을 끝내는 장치가 없다. 이 팩토리의 `spec → spec`(수정) 간선에도 횟수 제한이 없다는 점을 눈으로 확인한 것이다.
+단, 정책은 **한 가지 경로**만 본다. "순환이 없다"를 증명하지는 못한다.
+
+## 12단계: explore — 모든 경로 분석, 그리고 validate 와의 차이
+
+```powershell
+uv run sglab explore templates\memo-app
+```
+
+시나리오 없이 **모든 간선이 가능하다고 가정**하고 전체를 분석한다. 완료 경로 3개, 순환 2개(`implement ⇄ review`, `spec → spec`),
+막다른 stage 없음, 판정 "end 에 도달할 수 있고 막다른 stage 가 없다"(종료 코드 0)가 나온다.
+순환은 `[end 로 나갈 수 있음]` 이므로 정상적인 개정 루프다.
+
+이제 일부러 고장 낸다. 깨끗한 복사본을 만들고, `review` 에서 `handoff` 로 가는 간선을 지운다.
 
 ```powershell
 Remove-Item $work -Recurse -Force
+Copy-Item templates\memo-app $work -Recurse
+$t = Get-Content "$work\factory.yaml" -Raw -Encoding UTF8
+$old = "        - stage: handoff`n          when: 수정 없이 통과한 경우.`n"
+$t.Contains($old)          # True 여야 한다
+Set-Content "$work\factory.yaml" $t.Replace($old, "") -Encoding UTF8 -NoNewline
+uv run sglab explore $work
+uv run sglab validate $work
+```
+
+- `explore`: `막다른 stage: implement, review, spec`, 순환이 `[탈출 불가]`, 판정 "막다른 stage 가 있다", **종료 코드 1**.
+- `validate`: 같은 문제를 `bp.stage-dead-end` **경고 3건**으로 알리지만 오류는 0건이라 **종료 코드 0**이다(스펙 밖 확장 검사라 경고).
+
+둘은 같은 결함을 다른 방식으로 본다. `validate` 는 스펙이 허용하는지(형식과 규칙)를, `explore` 는 어느 경로로 가도 끝나는지(흐름)를 본다.
+`explore` 는 중첩 scope 까지 따라가며, `when` 의 참거짓을 모르므로 "일어날 수 **있는** 일"의 상한이라는 점도 기억한다([decisions.md](decisions.md) D25).
+
+## 13단계: 정리
+
+```powershell
+Remove-Item $work -Recurse -Force
+Remove-Item "$env:TEMP\sglab-scn.yaml" -ErrorAction SilentlyContinue
 ```
 
 ## 다음 단계
 
 - 내 팩토리를 만들려면 [authoring-guide.md](authoring-guide.md).
+- `simulate` 와 `explore` 옵션·종료 코드는 [usage.md](usage.md), 실행 의미를 정한 해석은 [decisions.md](decisions.md) 의 D19~D25.
 - 진단 코드를 찾아보려면 [diagnostics.md](diagnostics.md).
 - 검증기 소스를 읽으려면 [architecture.md](architecture.md).
 - 직접 검사 규칙을 추가해 보는 과제: [architecture.md](architecture.md) 의 "새 규칙 추가하기".
