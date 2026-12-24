@@ -13,7 +13,7 @@ import json
 import sys
 from pathlib import Path
 
-from .runtime import Scenario, ScenarioError, simulate
+from .runtime import POLICIES, Scenario, ScenarioError, simulate
 from .validate import validate_factory
 
 
@@ -48,8 +48,18 @@ def _cmd_validate(args: argparse.Namespace) -> int:
 
 
 def _cmd_simulate(args: argparse.Namespace) -> int:
+    if args.scenario is None and args.policy is None:
+        print("실행하지 못했습니다: --scenario 또는 --policy 중 하나는 필요합니다.", file=sys.stderr)
+        return 2
     try:
-        trace = simulate(args.root, Scenario.load(args.scenario))
+        scenario = Scenario.load(args.scenario) if args.scenario else Scenario()
+        if args.policy:  # 명령줄 옵션이 시나리오 파일보다 우선
+            scenario.policy = args.policy
+        if args.max_steps is not None:
+            if args.max_steps < 1:
+                raise ScenarioError("--max-steps 는 1 이상의 정수여야 합니다.")
+            scenario.max_steps = args.max_steps
+        trace = simulate(args.root, scenario)
     except (ScenarioError, FileNotFoundError) as err:
         print(f"실행하지 못했습니다: {err}", file=sys.stderr)
         return 2
@@ -68,7 +78,9 @@ def build_parser() -> argparse.ArgumentParser:
     v.set_defaults(func=_cmd_validate)
     s = sub.add_parser("simulate", help="시나리오대로 blueprint 를 따라가 본다(에이전트는 실행하지 않음)")
     s.add_argument("root", type=Path, help="factory.yaml 이 있는 디렉터리")
-    s.add_argument("--scenario", type=Path, required=True, help="분기와 게이트 응답을 적은 YAML")
+    s.add_argument("--scenario", type=Path, help="분기와 게이트 응답을 적은 YAML")
+    s.add_argument("--policy", choices=POLICIES, help="시나리오에 없는 분기를 대신 고르는 정책(loop=순환 시험)")
+    s.add_argument("--max-steps", type=int, help="전체 방문 상한(기본 50, 시나리오의 maxSteps 보다 우선)")
     s.set_defaults(func=_cmd_simulate)
     return parser
 

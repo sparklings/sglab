@@ -2,7 +2,8 @@
 
 **에이전트를 실행하지 않는다.** 각 stage 에서 일어나는 일은 방문 기록뿐이며 worker 는 이름만 남긴다.
 OFS 스펙은 전이 선택(`when` 은 자연어)과 게이트 응답의 처리를 정하지 않으므로,
-분기는 시나리오 파일이 미리 정해 준 선택을 **순서대로** 소비해서 결정한다.
+분기는 시나리오 파일이 미리 정해 준 선택을 **순서대로** 소비해서 결정하고, 비어 있는 부분은
+`policy`(first/last/loop)가 대신 고를 수 있다(D24). `loop` 는 순환이 끝나지 않는 경우를 시험한다.
 
 범위: 인라인 중첩 scope 를 지원한다(D23). 공유 blueprint(`extends`)는 내려받지 않으므로
 만나면 `unsupported` 로 멈춘다(조용히 틀리게 돌지 않는다).
@@ -10,6 +11,7 @@ OFS 스펙은 전이 선택(`when` 은 자연어)과 게이트 응답의 처리�
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -22,6 +24,7 @@ from .validate import validate_factory
 END = "end"
 START = "start"
 DEFAULT_MAX_STEPS = 50
+POLICIES = ("first", "last", "loop")  # 시나리오가 정하지 않은 분기를 대신 고르는 정책(D24)
 
 # 종료 상태: completed | stuck | invalid-choice | step-limit | unsupported
 Status = str
@@ -37,11 +40,18 @@ class Scenario:
 
     transitions: stage 이름(또는 `start`) -> 그 stage 를 떠날 때마다 순서대로 소비할 대상 목록.
     gates: 게이트 이름 -> 방문할 때마다 순서대로 소비할 응답 목록.
+    policy: 시나리오에 고를 항목이 없을 때 쓰는 정책. None 이면 `stuck` 으로 멈춘다(엄격 모드).
+        first=항상 첫 후보, last=항상 마지막 후보, loop=이미 방문한 stage 로 되돌아가는 간선을 우선(순환 시험).
     """
 
     transitions: dict[str, list[str]] = field(default_factory=dict)
     gates: dict[str, list[str]] = field(default_factory=dict)
     max_steps: int = DEFAULT_MAX_STEPS
+    policy: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.policy is not None and self.policy not in POLICIES:
+            raise ScenarioError(f"policy 는 {', '.join(POLICIES)} 중 하나여야 합니다(현재: {self.policy!r}).")
 
     @classmethod
     def load(cls, path: str | Path) -> Scenario:
@@ -49,7 +59,7 @@ class Scenario:
             data = parse_yaml_mapping(Path(path).read_text(encoding="utf-8"))
         except (OSError, OfsParseError) as err:
             raise ScenarioError(f"시나리오를 읽지 못했습니다: {err}") from err
-        unknown = set(data) - {"transitions", "gates", "maxSteps"}
+        unknown = set(data) - {"transitions", "gates", "maxSteps", "policy"}
         if unknown:
             raise ScenarioError(f"알 수 없는 시나리오 키: {', '.join(sorted(unknown))}")
         max_steps = data.get("maxSteps", DEFAULT_MAX_STEPS)
@@ -59,6 +69,7 @@ class Scenario:
             transitions=_string_lists(data.get("transitions"), "transitions"),
             gates=_string_lists(data.get("gates"), "gates"),
             max_steps=max_steps,
+            policy=data.get("policy"),
         )
 
 
@@ -122,23 +133,43 @@ class _Cursor:
     def __init__(self, scenario: Scenario):
         self._transitions = {k: list(v) for k, v in scenario.transitions.items()}
         self._gates = {k: list(v) for k, v in scenario.gates.items()}
+        self._policy = scenario.policy
+        self._seen: set[str] = set()  # 지금까지 고른 대상(loop 정책이 "되돌아가기"를 가리는 데 쓴다)
 
     def choose(self, key: str, to: Any) -> str:
-        """문자열 `to` 는 무조건 전이, 목록은 시나리오가 고른다."""
-        if isinstance(to, str):
-            return to
-        candidates = _candidates(to)
-        queue = self._transitions.get(key)
-        if not queue:
-            raise _Stop("stuck", f"'{key}' 에서 다음 stage 를 고를 시나리오 항목이 없습니다(후보: {', '.join(candidates)}).")
-        picked = queue.pop(0)
-        if picked not in candidates:
-            raise _Stop("invalid-choice", f"'{key}' 의 선택 '{picked}' 은(는) 후보({', '.join(candidates)})에 없습니다.")
+        """문자열 `to` 는 무조건 전이, 목록은 시나리오가 고르고, 비어 있으면 정책이 고른다."""
+        picked = to if isinstance(to, str) else self._pick(key, _candidates(to))
+        self._seen.add(picked)
         return picked
+
+    def _pick(self, key: str, candidates: list[str]) -> str:
+        queue = self._transitions.get(key)
+        if queue:
+            picked = queue.pop(0)
+            if picked not in candidates:
+                raise _Stop("invalid-choice", f"'{key}' 의 선택 '{picked}' 은(는) 후보({', '.join(candidates)})에 없습니다.")
+            return picked
+        if self._policy is None:
+            raise _Stop("stuck", f"'{key}' 에서 다음 stage 를 고를 시나리오 항목이 없습니다(후보: {', '.join(candidates)}).")
+        if self._policy == "first":
+            return candidates[0]
+        if self._policy == "last":
+            return candidates[-1]
+        # loop: 이미 방문한 stage 로 되돌아가는 간선 > 아직 안 가 본 비-end 후보 > 첫 후보
+        back = [c for c in candidates if c in self._seen and c != END]
+        forward = [c for c in candidates if c != END]
+        return (back or forward or candidates)[0]
 
     def gate_response(self, name: str) -> str | None:
         queue = self._gates.get(name)
         return queue.pop(0) if queue else None
+
+
+def _repeat_summary(trace: Trace) -> str:
+    """상한에 닿았을 때 어느 stage 가 반복됐는지 요약한다."""
+    counts = Counter(s.stage for s in trace.steps)
+    repeated = [f"{name}×{n}" for name, n in counts.most_common(3) if n >= 2]
+    return f"반복된 stage: {', '.join(repeated)}." if repeated else ""
 
 
 def simulate(root: str | Path, scenario: Scenario) -> Trace:
@@ -176,7 +207,7 @@ def _run_scope(scope: dict, start_key: str, path: tuple[str, ...], cursor: _Curs
     current = cursor.choose(start_key, as_dict(scope.get("start")).get("to"))
     while current != END:
         if len(trace.steps) >= scenario.max_steps:
-            raise _Stop("step-limit", f"{scenario.max_steps}단계를 넘어서 멈췄습니다(순환이 끝나지 않음).")
+            raise _Stop("step-limit", f"{scenario.max_steps}단계를 넘어서 멈췄습니다(순환이 끝나지 않음). {_repeat_summary(trace)}")
         stage = as_dict(stages.get(current))
         if "extends" in stage:
             raise _Stop("unsupported", f"stage '{current}' 은(는) 공유 blueprint(extends)라서 지원하지 않습니다.")

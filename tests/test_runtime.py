@@ -249,3 +249,86 @@ def test_example_scenario_completes_on_operating_factory():
     trace = simulate(root.parent / "factory", Scenario.load(root / "fixtures" / "scenarios" / "memo-app-revise.yaml"))
     assert trace.status == "completed"
     assert len(trace.steps) == 8
+
+
+class TestPolicy:
+    """시나리오가 정하지 않은 분기를 정책이 대신 고른다(D24)."""
+
+    def test_last_policy_runs_without_scenario_entries(self, memo_app):
+        trace = simulate(memo_app, Scenario(policy="last"))
+        assert trace.status == "completed"
+        assert stages_of(trace) == ["triage", "handoff"]
+
+    def test_loop_policy_keeps_revising_until_step_limit(self, memo_app):
+        trace = simulate(memo_app, Scenario(policy="loop", max_steps=12))
+        assert trace.status == "step-limit"
+        assert len(trace.steps) == 12
+        assert set(stages_of(trace)[1:]) == {"spec"}  # triage 다음부터 spec 을 계속 수정
+        assert "spec" in trace.message and "12" in trace.message  # 어느 stage 가 반복됐는지 알린다
+
+    def test_loop_policy_finds_review_implement_cycle(self, memo_app):
+        trace = simulate(memo_app, Scenario(transitions={"triage": ["implement"]}, policy="loop", max_steps=10))
+        assert trace.status == "step-limit"
+        assert stages_of(trace)[:5] == ["triage", "implement", "review", "implement", "review"]
+        assert "implement" in trace.message and "review" in trace.message
+
+    def test_explicit_scenario_wins_and_policy_fills_the_rest(self, memo_app):
+        # triage 는 시나리오가, review 는 정책(last = handoff)이 고른다.
+        trace = simulate(memo_app, Scenario(transitions={"triage": ["implement"]}, policy="last"))
+        assert trace.status == "completed"
+        assert stages_of(trace) == ["triage", "implement", "review", "handoff"]
+
+    def test_policy_fills_after_scenario_list_is_exhausted(self, memo_app):
+        scenario = Scenario(transitions={"triage": ["implement"], "review": ["implement"]}, policy="last")
+        assert stages_of(simulate(memo_app, scenario)) == [
+            "triage", "implement", "review", "implement", "review", "handoff",
+        ]
+
+    def test_no_policy_stays_strict(self, memo_app):
+        assert simulate(memo_app, Scenario()).status == "stuck"
+
+    def test_unknown_policy_rejected(self):
+        with pytest.raises(ScenarioError, match="policy"):
+            Scenario(policy="random")
+
+    def test_policy_in_scenario_file(self, tmp_path):
+        path = tmp_path / "s.yaml"
+        path.write_text("policy: loop\nmaxSteps: 5\n", encoding="utf-8")
+        s = Scenario.load(path)
+        assert (s.policy, s.max_steps) == ("loop", 5)
+        path.write_text("policy: random\n", encoding="utf-8")
+        with pytest.raises(ScenarioError):
+            Scenario.load(path)
+
+    def test_loop_policy_in_nested_scope(self, factory_copy):
+        nested_factory(factory_copy)
+        # 안쪽 a 의 후보는 b, end. loop 는 방문한 적 없는 첫 비-end 후보(b)를 고른다.
+        trace = simulate(factory_copy, Scenario(transitions=BASE, policy="loop"))
+        assert trace.status == "completed"
+        assert stages_of(trace)[-2:] == ["a", "b"]
+
+
+class TestPolicyCli:
+    def test_policy_without_scenario_file(self, capsys, memo_app):
+        assert main(["simulate", str(memo_app), "--policy", "last"]) == 0
+        assert "completed" in capsys.readouterr().out
+
+    def test_loop_policy_reports_step_limit(self, capsys, memo_app):
+        assert main(["simulate", str(memo_app), "--policy", "loop", "--max-steps", "6"]) == 1
+        out = capsys.readouterr().out
+        assert "step-limit" in out and "spec" in out
+
+    def test_cli_options_override_scenario_file(self, capsys, memo_app, tmp_path):
+        path = tmp_path / "s.yaml"
+        path.write_text("policy: last\nmaxSteps: 30\n", encoding="utf-8")
+        assert main(["simulate", str(memo_app), "--scenario", str(path), "--policy", "loop", "--max-steps", "4"]) == 1
+        assert "step-limit" in capsys.readouterr().out
+
+    def test_neither_scenario_nor_policy_is_input_error(self, capsys, memo_app):
+        assert main(["simulate", str(memo_app)]) == 2
+        assert "--scenario" in capsys.readouterr().err
+
+    @pytest.mark.parametrize("value", ["0", "-3"])
+    def test_non_positive_max_steps_is_input_error(self, capsys, memo_app, value):
+        assert main(["simulate", str(memo_app), "--policy", "loop", "--max-steps", value]) == 2
+        assert "max-steps" in capsys.readouterr().err
