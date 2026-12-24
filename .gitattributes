@@ -1,0 +1,15 @@
+# 저장소와 작업 트리 모두 LF 로 통일한다.
+# Windows 의 core.autocrlf(Git for Windows 기본값 true)보다 이 설정이 우선하므로
+# "LF will be replaced by CRLF" 경고가 나지 않는다.
+* text=auto eol=lf
+
+# Windows 전용 스크립트는 CRLF
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# 바이너리
+*.png binary
+*.jpg binary
+*.ico binary
+*.db binary
