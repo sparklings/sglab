@@ -49,8 +49,13 @@ gates:                     # 게이트가 있는 stage 를 방문할 때마다 �
 maxSteps: 30               # 전체 방문 상한(기본 50)
 ```
 
-`to` 가 문자열인 stage 는 시나리오에 적지 않아도 된다. 종료 상태는 `completed`, `stuck`(고를 항목 없음), `invalid-choice`(후보 밖),
-`step-limit`, `unsupported`(중첩 scope·extends)다. 종료 코드는 `completed` 면 0, 그 밖은 1, 입력 오류(시나리오 형식, 팩토리 검증 오류)는 2.
+`to` 가 문자열인 stage 는 시나리오에 적지 않아도 된다.
+
+**중첩 scope:** `stages` 를 가진 stage 는 들어가서 안쪽 `start` 부터 따라간다. 안쪽 `end` 는 그 scope 만 끝내고, 이어서 그 stage 자신의 `to` 를 고른다.
+키는 그대로 stage 이름이고, 안쪽 `start.to` 가 목록일 때만 `<scope stage>/start` 키를 쓴다. 출력에서는 안쪽 stage 가 들여쓰기로 보이고 scope stage 에는 `[scope]` 가 붙는다([D23](decisions.md#d23-중첩-scope)).
+
+ 종료 상태는 `completed`, `stuck`(고를 항목 없음), `invalid-choice`(후보 밖),
+`step-limit`, `unsupported`(공유 blueprint `extends`)다. 종료 코드는 `completed` 면 0, 그 밖은 1, 입력 오류(시나리오 형식, 팩토리 검증 오류)는 2.
 
 ## 종료 코드
 

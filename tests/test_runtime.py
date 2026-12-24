@@ -84,15 +84,104 @@ def test_refuses_invalid_factory(factory_copy):
         simulate(factory_copy, Scenario())
 
 
-def test_nested_scope_is_unsupported(factory_copy):
-    # 인라인 중첩 scope 는 지원하지 않는다고 분명히 알려야 한다(조용히 틀리게 돌지 않는다).
+HANDOFF = "    handoff:\n      worker: foreman\n      prompt: 결과를 요청자에게 요약해서 알리고, 변경된 파일 목록을 첨부한다.\n      to: end"
+
+NESTED_HANDOFF = """    handoff:
+      worker: reviewer
+      start:
+        to: {start}
+      stages:
+        a:
+          worker: implementer
+          prompt: a 단계
+          to:
+            - stage: b
+              when: b 가 필요한 경우.
+            - stage: end
+              when: 바로 끝내도 되는 경우.
+        b:
+          worker: implementer
+          prompt: b 단계
+          to: end
+      to: {outer}
+"""
+
+OUTER_LIST = "\n        - stage: end\n          when: 항상 끝낸다."
+
+
+def nested_factory(factory_copy, start="a", outer="end"):
+    """handoff 를 안쪽에 a -> (b | end) 를 가진 중첩 scope 로 바꾼다."""
+    edit_text(factory_copy / "factory.yaml", HANDOFF, NESTED_HANDOFF.format(start=start, outer=outer).rstrip("\n"))
+    return factory_copy
+
+
+BASE = {"triage": ["implement"], "review": ["handoff"]}
+
+
+class TestNestedScope:
+    def test_enters_inner_start_and_follows_inner_edges(self, factory_copy):
+        nested_factory(factory_copy)
+        trace = simulate(factory_copy, Scenario(transitions={**BASE, "a": ["b"]}))
+        assert trace.status == "completed"
+        assert stages_of(trace) == ["triage", "implement", "review", "handoff", "a", "b"]
+
+    def test_scope_path_is_recorded(self, factory_copy):
+        nested_factory(factory_copy)
+        trace = simulate(factory_copy, Scenario(transitions={**BASE, "a": ["b"]}))
+        by_stage = {s.stage: s for s in trace.steps}
+        assert by_stage["handoff"].scope == ()
+        assert by_stage["a"].scope == ("handoff",)
+        assert by_stage["b"].scope == ("handoff",)
+
+    def test_inner_end_leaves_only_that_scope(self, factory_copy):
+        # 안쪽 end 는 중첩 scope 만 끝낸다. 바깥 stage 의 to 로 이어진다.
+        nested_factory(factory_copy, outer="\n        - stage: end\n          when: 항상 끝낸다.")
+        trace = simulate(factory_copy, Scenario(transitions={**BASE, "a": ["end"], "handoff": ["end"]}))
+        assert trace.status == "completed"
+        assert stages_of(trace) == ["triage", "implement", "review", "handoff", "a"]
+        assert trace.steps[3].chosen == "end"  # handoff 가 안쪽 scope 를 끝낸 뒤 고른 대상
+
+    def test_outer_choice_after_scope_needs_scenario(self, factory_copy):
+        nested_factory(factory_copy, outer="\n        - stage: end\n          when: 항상 끝낸다.")
+        trace = simulate(factory_copy, Scenario(transitions={**BASE, "a": ["end"]}))
+        assert trace.status == "stuck"
+        assert "handoff" in trace.message
+
+    def test_inner_start_list_uses_scope_start_key(self, factory_copy):
+        nested_factory(factory_copy, start="\n        - stage: a\n          when: 항상 a 부터.")
+        stuck = simulate(factory_copy, Scenario(transitions={**BASE, "a": ["end"]}))
+        assert stuck.status == "stuck"
+        assert "handoff/start" in stuck.message
+        ok = simulate(factory_copy, Scenario(transitions={**BASE, "handoff/start": ["a"], "a": ["end"]}))
+        assert ok.status == "completed"
+
+    def test_inner_choice_must_be_inner_candidate(self, factory_copy):
+        nested_factory(factory_copy)
+        trace = simulate(factory_copy, Scenario(transitions={**BASE, "a": ["review"]}))
+        assert trace.status == "invalid-choice"
+
+    def test_step_limit_counts_inner_stages(self, factory_copy):
+        nested_factory(factory_copy)
+        trace = simulate(factory_copy, Scenario(transitions={**BASE, "a": ["b"]}, max_steps=5))
+        assert trace.status == "step-limit"
+
+    def test_format_indents_inner_stages(self, factory_copy):
+        nested_factory(factory_copy)
+        text = simulate(factory_copy, Scenario(transitions={**BASE, "a": ["b"]})).format()
+        lines = {line.split()[1]: line for line in text.splitlines() if line.strip()[:1].isdigit()}
+        assert lines["a"].index("a") > lines["handoff"].index("handoff")
+
+
+def test_extends_stage_is_unsupported(factory_copy):
+    # 공유 blueprint 는 내려받지 않으므로 따라갈 수 없다. 조용히 틀리게 돌지 않고 멈춘다.
     edit_text(
         factory_copy / "factory.yaml",
-        "    handoff:\n      worker: foreman\n      prompt: 결과를 요청자에게 요약해서 알리고, 변경된 파일 목록을 첨부한다.\n      to: end",
-        "    handoff:\n      worker: reviewer\n      start:\n        to: inner\n      stages:\n        inner:\n          worker: implementer\n          prompt: x\n          to: end\n      to: end",
+        HANDOFF,
+        "    handoff:\n      extends: warp/handoff@1\n      to: end",
     )
-    trace = simulate(factory_copy, Scenario(transitions={"triage": ["implement"], "review": ["handoff"]}))
+    trace = simulate(factory_copy, Scenario(transitions=BASE))
     assert trace.status == "unsupported"
+    assert "handoff" in trace.message
 
 
 class TestScenarioFile:

@@ -15,6 +15,7 @@
   `docs/overview.md` 는 `docs/README.md` 에 통합했다.
 
 ### Added
+- 미니 런타임이 인라인 중첩 scope 를 따라간다(안쪽 `end` 는 그 scope 만 끝냄, 시나리오 키 `<scope stage>/start`). 결정 D23.
 - 줄바꿈 정책: `.gitattributes`(LF 통일, `.ps1`/`.bat`/`.cmd` 만 CRLF), `.editorconfig`, `.vscode/settings.json`. Windows 의 `core.autocrlf` 경고가 사라진다.
 - 미니 런타임: `sglab simulate <팩토리> --scenario <파일>`. 시나리오가 정한 분기와 게이트 응답으로 blueprint 를 따라가 방문 경로를 출력한다(에이전트는 실행하지 않음). 결정 D19~D22.
 - 문서 보강: `docs/` 에 README(개요 겸 색인), tutorial, usage, authoring-guide, diagnostics, architecture, decisions, scope.

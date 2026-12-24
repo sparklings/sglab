@@ -4,7 +4,7 @@
 OFS 스펙은 전이 선택(`when` 은 자연어)과 게이트 응답의 처리를 정하지 않으므로,
 분기는 시나리오 파일이 미리 정해 준 선택을 **순서대로** 소비해서 결정한다.
 
-범위: 루트 scope 의 leaf stage 만 지원한다. 인라인 중첩 scope 와 공유 blueprint(`extends`)를
+범위: 인라인 중첩 scope 를 지원한다(D23). 공유 blueprint(`extends`)는 내려받지 않으므로
 만나면 `unsupported` 로 멈춘다(조용히 틀리게 돌지 않는다).
 """
 
@@ -81,6 +81,8 @@ class Step:
     worker: str
     gates: dict[str, str] = field(default_factory=dict)  # 이 방문에서 받은 게이트 응답
     chosen: str | None = None  # 이 stage 를 떠나며 고른 대상(end 포함)
+    scope: tuple[str, ...] = ()  # 이 stage 를 감싼 중첩 scope stage 들(바깥부터). 루트면 빈 튜플
+    is_scope: bool = False  # 안쪽 stages 를 가진 중첩 scope stage 인가
 
 
 @dataclass
@@ -93,7 +95,8 @@ class Trace:
         lines = []
         for i, s in enumerate(self.steps, 1):
             gates = "".join(f"  [gate {k}={v}]" for k, v in s.gates.items())
-            lines.append(f"{i:>3}. {s.stage} ({s.worker}){gates}  -> {s.chosen or '?'}")
+            marker = " [scope]" if s.is_scope else ""
+            lines.append(f"{i:>3}. {'  ' * len(s.scope)}{s.stage} ({s.worker}){marker}{gates}  -> {s.chosen or '?'}")
         tail = f"상태: {self.status}" + (f" — {self.message}" if self.message else "")
         return "\n".join([*lines, tail])
 
@@ -161,22 +164,30 @@ def simulate(root: str | Path, scenario: Scenario) -> Trace:
 def _walk(blueprint: dict, scenario: Scenario, trace: Trace) -> None:
     if "extends" in blueprint:
         raise _Stop("unsupported", "공유 blueprint(extends)는 지원하지 않습니다.")
-    stages = as_dict(blueprint.get("stages"))
-    cursor = _Cursor(scenario)
+    _run_scope(blueprint, START, (), _Cursor(scenario), scenario, trace)
 
-    current = cursor.choose(START, as_dict(blueprint.get("start")).get("to"))
+
+def _run_scope(scope: dict, start_key: str, path: tuple[str, ...], cursor: _Cursor, scenario: Scenario, trace: Trace) -> None:
+    """scope 하나를 `start` 에서 `end` 까지 따라간다. 중첩 scope stage 를 만나면 재귀로 들어간다.
+
+    `end` 는 **그 scope 만** 끝낸다. 중첩 scope 가 끝나면 호출한 쪽이 그 stage 의 `to` 를 이어서 따른다(D23).
+    """
+    stages = as_dict(scope.get("stages"))
+    current = cursor.choose(start_key, as_dict(scope.get("start")).get("to"))
     while current != END:
         if len(trace.steps) >= scenario.max_steps:
             raise _Stop("step-limit", f"{scenario.max_steps}단계를 넘어서 멈췄습니다(순환이 끝나지 않음).")
         stage = as_dict(stages.get(current))
-        if "stages" in stage or "extends" in stage:
-            raise _Stop("unsupported", f"stage '{current}' 은(는) 중첩 scope 또는 extends 라서 지원하지 않습니다.")
+        if "extends" in stage:
+            raise _Stop("unsupported", f"stage '{current}' 은(는) 공유 blueprint(extends)라서 지원하지 않습니다.")
 
-        step = Step(stage=current, worker=str(stage.get("worker", "")))
+        step = Step(stage=current, worker=str(stage.get("worker", "")), scope=path, is_scope="stages" in stage)
         trace.steps.append(step)
         for gate in as_dict(stage.get("gates")):
             response = cursor.gate_response(gate)
             if response is not None:
                 step.gates[gate] = response
 
+        if step.is_scope:
+            _run_scope(stage, f"{current}/{START}", (*path, current), cursor, scenario, trace)
         current = step.chosen = cursor.choose(current, stage.get("to"))
