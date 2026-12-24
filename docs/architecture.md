@@ -33,6 +33,7 @@ sglab validate <루트>
 | `invariants.py` | SPEC §5 의 **파일 사이** 규칙. factory, worker, automation, webhook, scorer, benchmark 별 함수 | 스키마가 잡는 규칙 재검사 |
 | `blueprint.py` | blueprint 그래프 분석(이름 유일성, 전이 대상, end 도달성, 워커 포함 순환, prompt 파일) | |
 | `validate.py` | 위 단계를 묶는 진입점. 파싱 실패가 있으면 3단계를 건너뜀 | |
+| `explore.py` | 탐색 모드. blueprint 를 상태 그래프로 보고 모든 완료 경로, 순환(SCC), 막다른 stage, 도달 불가 stage 를 분석한다 | `when` 의 참거짓 판단, 공유 blueprint(`extends`) 해석 |
 | `runtime.py` | 미니 런타임. 검증을 통과한 팩토리의 blueprint 를 시나리오대로 따라가며 방문 기록(`Trace`)을 만든다 | 에이전트 실행, 공유 blueprint(`extends`) 해석 |
 | `diagnostics.py` | `Diagnostic`(심각도, 코드, 메시지, 파일, 위치, SPEC 절)과 `OfsParseError` | |
 | `cli.py`, `__main__.py` | 명령줄. 콘솔 출력을 UTF-8 로 맞춘다 | |
@@ -84,6 +85,7 @@ OFS 스키마에는 `$id` 가 없고 상대 `$ref` 를 쓴다. `schema_validate.
 | `tests/test_invariants.py` | 파일 사이 규칙 |
 | `tests/test_cascade.py` | 파싱 실패가 연쇄 오류를 만들지 않음 |
 | `tests/test_cli.py` | 출력, 종료 코드, JSON |
+| `tests/test_explore.py` | 탐색 모드(경로 열거, 순환, 막다른 stage, 중첩 scope, `explore` CLI) |
 | `tests/test_runtime.py` | 미니 런타임(시나리오, 전이·게이트·상한, 중첩 scope, `simulate` CLI) |
 | `tests/test_broken_examples.py` | `tests/fixtures/broken/*` 가 기대 코드를 낸다 |
 | `tests/helpers.py`, `conftest.py` | `memo_app`, `factory_copy` 픽스처와 `mutate_yaml`, `mutate_md`, `edit_text`, `codes` |

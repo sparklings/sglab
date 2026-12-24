@@ -18,6 +18,7 @@ uv run sglab validate tests/fixtures/broken/two-foremen   # 깨진 샘플: 오�
 uv run sglab validate <경로> --format json     # 기계가 읽는 출력
 uv run sglab validate <경로> --strict -v       # 경고도 실패로, 정보도 표시
 uv run sglab simulate factory --scenario tests/fixtures/scenarios/memo-app-revise.yaml   # blueprint 따라가기
+uv run sglab explore factory                    # 모든 경로·순환·막다른 stage 분석
 ```
 
 종료 코드: `0` 통과 · `1` 검증 오류(`--strict`면 경고 포함) · `2` 검증을 수행하지 못함.

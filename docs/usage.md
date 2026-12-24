@@ -71,6 +71,38 @@ uv run sglab simulate factory --policy loop --max-steps 8   # spec 수정 루프
  종료 상태는 `completed`, `stuck`(고를 항목 없음), `invalid-choice`(후보 밖),
 `step-limit`, `unsupported`(공유 blueprint `extends`)다. 종료 코드는 `completed` 면 0, 그 밖은 1, 입력 오류(시나리오 형식, 팩토리 검증 오류, `--scenario`·`--policy` 둘 다 없음, `--max-steps` 가 1 미만)는 2.
 
+## explore: 모든 경로 분석
+
+```
+uv run sglab explore <팩토리 루트> [--limit N]
+```
+
+시나리오 없이 blueprint 를 상태 그래프로 보고 전체를 분석한다([D25](decisions.md#d25-탐색-모드)). 모든 간선이 가능하다고 가정한다.
+
+```
+탐색 결과 — 도달 가능한 stage 5개
+
+완료 경로 3개:
+  1. triage → spec → implement → review → handoff
+  ...
+순환 2개 (시나리오·정책으로 돌릴 때 상한이 필요):
+  - implement ⇄ review  [end 로 나갈 수 있음]
+  - spec → spec  [end 로 나갈 수 있음]
+
+막다른 stage: 없음
+start 에서 도달할 수 없는 stage: 없음
+```
+
+| 항목 | 뜻 |
+|---|---|
+| 완료 경로 | 같은 지점을 두 번 지나지 않는 start→end 경로. 중첩 scope 의 안쪽 stage 는 `handoff/a` 처럼 표시. `--limit` 을 넘으면 "일부만 표시" |
+| 순환 | 서로 되돌아올 수 있는 stage 묶음. 개정 루프는 정상 설계이므로 실패가 아니다. `탈출 불가`면 막다른 stage 와 함께 나온다 |
+| 막다른 stage | 도달할 수 있지만 end 로 갈 수 없는 stage |
+| 도달할 수 없는 stage | start 에서 닿지 않는 stage(스펙은 허용) |
+
+종료 코드: end 에 도달할 수 있고 막다른 stage 가 없으면 0, 아니면 1, 입력 오류(검증 오류가 있는 팩토리, `--limit` 이 1 미만)는 2.
+정책 모드가 "이 경로에서 순환한다"를 보여 준다면, 탐색 모드는 "어떤 경로에도 순환이 없다/있다"를 보여 준다. 반면 `when` 의 참거짓은 모르므로 **실제로 일어날지는 알 수 없다**.
+
 ## 종료 코드
 
 | 코드 | 뜻 |
@@ -79,7 +111,7 @@ uv run sglab simulate factory --policy loop --max-steps 8   # spec 수정 루프
 | 1 | 검증 오류 발견 (`--strict` 이면 경고 포함) |
 | 2 | 검증을 수행하지 못함 (경로가 디렉터리가 아님 등). 사유는 stderr |
 
-`validate` 기준이다. `simulate` 의 종료 코드는 위 절을 본다.
+`validate` 기준이다. `simulate`, `explore` 의 종료 코드는 위 절을 본다.
 
 스크립트나 CI 에서는 종료 코드로 판정한다.
 

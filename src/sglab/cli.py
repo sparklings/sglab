@@ -13,6 +13,7 @@ import json
 import sys
 from pathlib import Path
 
+from .explore import DEFAULT_LIMIT, explore
 from .runtime import POLICIES, Scenario, ScenarioError, simulate
 from .validate import validate_factory
 
@@ -67,6 +68,16 @@ def _cmd_simulate(args: argparse.Namespace) -> int:
     return 0 if trace.status == "completed" else 1
 
 
+def _cmd_explore(args: argparse.Namespace) -> int:
+    try:
+        result = explore(args.root, limit=args.limit)
+    except (ScenarioError, FileNotFoundError) as err:
+        print(f"탐색하지 못했습니다: {err}", file=sys.stderr)
+        return 2
+    print(result.format())
+    return 0 if result.ok else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="sglab", description="Open Factory Spec v0.2.0 학습용 검증기")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -82,6 +93,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--policy", choices=POLICIES, help="시나리오에 없는 분기를 대신 고르는 정책(loop=순환 시험)")
     s.add_argument("--max-steps", type=int, help="전체 방문 상한(기본 50, 시나리오의 maxSteps 보다 우선)")
     s.set_defaults(func=_cmd_simulate)
+    e = sub.add_parser("explore", help="blueprint 의 모든 경로·순환·막다른 stage 를 분석한다(시나리오 불필요)")
+    e.add_argument("root", type=Path, help="factory.yaml 이 있는 디렉터리")
+    e.add_argument("--limit", type=int, default=DEFAULT_LIMIT, help=f"나열할 완료 경로의 최대 개수(기본 {DEFAULT_LIMIT})")
+    e.set_defaults(func=_cmd_explore)
     return parser
 
 

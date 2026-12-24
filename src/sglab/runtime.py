@@ -172,8 +172,8 @@ def _repeat_summary(trace: Trace) -> str:
     return f"반복된 stage: {', '.join(repeated)}." if repeated else ""
 
 
-def simulate(root: str | Path, scenario: Scenario) -> Trace:
-    """`root` 팩토리의 blueprint 를 시나리오대로 따라간다.
+def load_blueprint(root: str | Path) -> dict:
+    """팩토리를 검증하고 통과하면 blueprint 를 돌려준다. simulate 와 explore 가 함께 쓴다.
 
     검증 오류가 있는 팩토리는 거부한다(그래프가 깨진 채 따라가면 결과를 믿을 수 없다).
     """
@@ -183,7 +183,12 @@ def simulate(root: str | Path, scenario: Scenario) -> Trace:
             f"팩토리에 검증 오류 {result.count('error')}건이 있어 실행하지 않습니다. 먼저 `sglab validate` 로 고치세요."
         )
     factory = result.tree.factory
-    blueprint = as_dict(as_dict(factory.data if factory else {}).get("blueprint"))
+    return as_dict(as_dict(factory.data if factory else {}).get("blueprint"))
+
+
+def simulate(root: str | Path, scenario: Scenario) -> Trace:
+    """`root` 팩토리의 blueprint 를 시나리오대로 따라간다."""
+    blueprint = load_blueprint(root)
     trace = Trace()
     try:
         _walk(blueprint, scenario, trace)
