@@ -2,7 +2,7 @@
 
 sglab 은 **Open Factory Spec(OFS) v0.2.0 을 직접 구현하며 배우는 학습 프로젝트**다.
 OFS 팩토리 디렉터리를 읽고 스펙에 맞는지 검사해 **진단(diagnostic)** 으로 알려 주는 명령줄 도구 `sglab validate` 를 만든다.
-범위는 **파서 + 검증기**(P0)와, blueprint 를 따라가 보는 **미니 런타임**(`sglab simulate`, `sglab explore`)이다. 워커(에이전트)는 실행하지 않는다.
+범위는 **파서 + 검증기**(P0), blueprint 를 따라가 보는 **미니 런타임**(`sglab simulate`, `sglab explore`), 그리고 stage 를 Claude Code CLI 로 실제 실행하는 **에이전트 실행**(`sglab run`)이다.
 
 ## 문서 지도
 
@@ -21,13 +21,14 @@ OFS 팩토리 디렉터리를 읽고 스펙에 맞는지 검사해 **진단(diag
 
 | 하는 일 | 하지 않는 일 |
 |---|---|
-| 팩토리 디렉터리 읽기, 형식 검사, 파일 사이 규칙 검사(`validate`) | 워커(에이전트) 실행, 이슈 처리, 코드 배포 |
+| 팩토리 디렉터리 읽기, 형식 검사, 파일 사이 규칙 검사(`validate`) | 이슈 처리, 코드 배포 |
 | 어디가 왜 틀렸는지 코드와 위치로 알려 주기 | 자동 수정 |
 | blueprint 를 시나리오·정책대로 따라가 방문 경로 출력(`simulate`, 중첩 scope 포함) | `when` 의 자연어 판단, 공유 blueprint(`extends`) 해석 |
 | 모든 경로·순환·막다른 stage·도달 불가 stage 분석(`explore`) | |
+| 요청 하나를 blueprint 끝까지 에이전트로 실행, 게이트는 사람이 응답(`run`) | 격리(샌드박스), 비용 상한, 중단한 실행 이어서 하기 |
 
-미니 런타임은 **에이전트 없이** blueprint 만 따라간다. 분기는 시나리오 파일이 정하고, 규칙은 [decisions.md](decisions.md) 의 D19~D25 에 있다.
-에이전트를 실제로 돌리는 실행 엔진, 대시보드, 컨테이너·VM 환경은 아직 만들지 않았고 보류 상태다. 범위를 넓히기 전에 먼저 결정한다([scope.md](scope.md)).
+`simulate`·`explore` 는 **에이전트 없이** blueprint 만 따라간다. 분기는 시나리오 파일이 정하고, 규칙은 [decisions.md](decisions.md) 의 D19~D25 에 있다.
+`run` 은 같은 순회에 에이전트를 꽂아 실제로 실행한다(D26~D30). 비용이 들고 격리가 없다. 대시보드, 컨테이너·VM 환경은 아직 만들지 않았고 보류 상태다. 범위를 넓히기 전에 먼저 결정한다([scope.md](scope.md)).
 
 ## OFS 란
 
@@ -79,12 +80,12 @@ Warp Factories 는 Warp 의 상용 런타임이다. 공식 예제는 `schemaVers
 | 스택 | Python 3.14(uv), 추후 Flask, SQLite |
 | 언어 | 식별자는 영어, 주석·문서는 한국어, OFS 용어는 원문 |
 | 소스 위치 | `C:\Cloud Files\sglab` (OneDrive 밖) |
-| 현재 단계 | **P0: 파서 + 검증기** 완료, **미니 런타임**(`simulate`, `explore`, 에이전트 실행 없음) 구현 |
+| 현재 단계 | **P0: 파서 + 검증기** 완료, **미니 런타임**(`simulate`, `explore`)과 **에이전트 실행**(`run`) 구현 |
 | 운영 방향 | sglab 을 상시 운용하는 웹서비스(TCP **3944**)로 확장한다. 여러 개발자가 요구사항을 등록하고, **승인된 작업**이 완료될 때까지 팩토리 방식으로 진행하며, 결과물은 폴더 또는 TCP 포트(**4000**)로 확인한다. 아직 구현하지 않았다 |
 | 프로젝트 수 | **하나**. OFS 에 다중 프로젝트 개념이 없으므로 sglab 도 프로젝트 하나만 운영한다. 운영 팩토리는 `factory/`(팩토리 루트) |
 | 런타임 데이터 | 프로젝트 폴더(`C:\Cloud Files\sglab`) 안. 경로는 설정값으로 둔다 |
 | 접속 범위·인증, 실행 안전장치 | 당분간 고려하지 않는다. 다중 사용자로 확장하는 시점은 사용자가 정한다 |
-| 이후 | Claude Code CLI 로 worker 를 실행하는 엔진(보류) |
+| 이후 | 상시 운용 웹서비스, 대시보드(보류). 에이전트 실행은 `sglab run` 으로 구현함 |
 
 ## 폴더 구성
 
@@ -104,8 +105,9 @@ Warp 의 예제 저장소도 예제 디렉터리를 통째로 복사해 자기 �
 | 항목 | 상태 |
 |---|---|
 | P0 파서 + 검증기 | 완료 |
-| 미니 런타임 | `simulate`(시나리오·정책, 중첩 scope), `explore`(모든 경로 분석) 구현. 둘 다 `--format json` 지원. 에이전트 실행은 하지 않음 |
-| 테스트 | 195 통과, 1 skip (`uv run pytest -q`) |
+| 미니 런타임 | `simulate`(시나리오·정책, 중첩 scope), `explore`(모든 경로 분석) 구현. 둘 다 `--format json` 지원. 에이전트는 실행하지 않음 |
+| 에이전트 실행 | `run`(요청 하나를 blueprint 끝까지 `claude -p` 로 실행, 게이트는 사람 응답, 기록은 `.sglab-run/`). 실제 호출은 비용이 든다 |
+| 테스트 | 241 통과, 1 skip (`uv run pytest -q`) |
 | 문서 | `docs/` 8종 |
 | 운영 팩토리 `factory/` | 메모 앱(Flask + SQLite, CRUD) 프로젝트용으로 설정함 (`sglab validate factory` 진단 0건) |
 

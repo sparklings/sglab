@@ -1,12 +1,12 @@
 # sglab
 
 Open Factory Spec(OFS) v0.2.0을 **직접 구현하며 배우는** 학습 프로젝트입니다.
-범위는 OFS 팩토리 디렉터리를 읽고 검증하는 **파서 + 검증기**(P0)와, blueprint 를 따라가 보는 **미니 런타임**(`simulate`, `explore`)입니다.
+범위는 OFS 팩토리 디렉터리를 읽고 검증하는 **파서 + 검증기**(P0), blueprint 를 따라가 보는 **미니 런타임**(`simulate`, `explore`), 그리고 Claude Code CLI 로 stage 를 실제 실행하는 **에이전트 실행**(`run`)입니다.
 
 - 기준 명세: <https://github.com/warpdotdev/open-factory-spec> (MIT, 커밋 `131a6e0`)
 - 환경: Windows 네이티브, Python 3.14(uv), 격리 없음(신뢰하는 학습 코드 전제)
-- 이 프로젝트는 **에이전트(워커)를 실행하지 않습니다.** `validate` 는 파일 트리가 스펙에 맞는지 확인하고,
-  `simulate` 는 시나리오대로 blueprint 를 따라가 보며, `explore` 는 모든 경로·순환·막다른 stage 를 분석합니다.
+- `validate` 는 파일 트리가 스펙에 맞는지 확인하고, `simulate` 는 시나리오대로 blueprint 를 따라가 보며(에이전트 없음),
+  `explore` 는 모든 경로·순환·막다른 stage 를 분석하고, **`run` 은 에이전트를 실제로 실행합니다**(비용이 들고, 격리가 없어 사용자 계정 권한으로 돕니다).
 
 ## 빠른 시작
 
@@ -52,13 +52,14 @@ uv run sglab explore factory --format json      # simulate 도 같다. 기계가
 
 ## 미니 런타임
 
-검증을 통과한 팩토리의 blueprint 를 따라갑니다(`runtime.py`, `explore.py`). 에이전트는 실행하지 않고, 실행 의미는 [docs/decisions.md](docs/decisions.md) 의 D19~D25 에 기록했습니다.
+검증을 통과한 팩토리의 blueprint 를 따라갑니다(`runtime.py`, `explore.py`). `simulate`·`explore` 는 에이전트를 실행하지 않습니다. 실행 의미는 [docs/decisions.md](docs/decisions.md) 의 D19~D25 에 기록했습니다.
 
 | 명령 | 하는 일 |
 |---|---|
 | `sglab simulate --scenario <파일>` | 시나리오가 정한 분기·게이트 응답대로 한 경로를 따라가 방문 경로를 출력. 중첩 scope 지원 |
 | `sglab simulate --policy first\|last\|loop` | 시나리오가 없는 분기를 정책이 대신 고름. `loop` 는 순환을 상한까지 돌려 봄 |
 | `sglab explore` | 시나리오 없이 모든 완료 경로, 순환, 막다른 stage, 도달 불가 stage 를 분석 |
+| `sglab run --request "..."` | stage 마다 `claude -p` 를 실행해 blueprint 를 끝까지 진행. 작업 폴더는 `workspace/`. 결정 D26~D30 |
 
 ## 디렉터리
 
@@ -88,5 +89,4 @@ docs/                     사용 문서와 결정 기록 (docs/README.md 에 색
 
 ## 다음 단계 (아직 하지 않음)
 
-지정 폴더 배포·테스트·삭제, Claude Code CLI 연동(에이전트 실행), Flask 대시보드.
-에이전트 실행 전에 권한 모드, 타임아웃, 작업 폴더 제한을 먼저 정해야 합니다.
+지정 폴더 배포·테스트·삭제, Flask 대시보드. (Claude Code CLI 연동은 `run` 으로 구현했습니다. 권한 모드·타임아웃·작업 폴더는 [D29](docs/decisions.md#d29-안전-장치와-그-한계)에 정했습니다.)

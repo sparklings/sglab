@@ -4,6 +4,11 @@
 
 ## [Unreleased]
 
+### Added
+- 에이전트 실행: `sglab run <팩토리> --request "..."`. stage 마다 `claude -p` 를 실행해 blueprint 를 끝까지 진행한다. 분기는 에이전트가 고르고 게이트는 사람이 응답하며(`gate-pending`), 호출별 기록을 `.sglab-run/` 에 남긴다. 안전 장치는 `--restricted`, 역할별 도구, Bash 허용 목록, 작업 폴더 겹침 검사, stage 타임아웃이다. 결정 D26~D30.
+- `runtime.simulate` 가 선택적 `Executor` 를 받는다. 종료 상태 `agent-error`, `agent-timeout`, `agent-not-found`, `gate-pending` 추가. 에이전트 실행에서만 JSON 에 `run` 이 나타난다(기존 출력은 그대로).
+- 테스트: 가짜 claude(`tests/fixtures/fake_claude.py`)로 `agent.py`·`executor.py`·`run` CLI 를 시험한다(실제 호출 없음).
+
 ### Changed
 - 프로젝트 폴더를 `C:\Cloud Files\OneDrive\sglab` 에서 `C:\Cloud Files\sglab` 로 옮겼다(OneDrive 밖). `.venv` 는 새 위치에서 다시 만들었고 `uv` 는 `link-mode = "copy"` 로 설정했다.
 - 운영 팩토리 `factory/` 를 `templates/memo-app` 복사본으로 만든 뒤 메모 앱(Flask + SQLite, CRUD, 코드 저장소 없음)용으로 고쳤다.

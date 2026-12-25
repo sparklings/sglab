@@ -104,6 +104,39 @@ start 에서 도달할 수 없는 stage: 없음
 종료 코드: end 에 도달할 수 있고 막다른 stage 가 없으면 0, 아니면 1, 입력 오류(검증 오류가 있는 팩토리, `--limit` 이 1 미만)는 2.
 정책 모드가 "이 경로에서 순환한다"를 보여 준다면, 탐색 모드는 "어떤 경로에도 순환이 없다/있다"를 보여 준다. 반면 `when` 의 참거짓은 모르므로 **실제로 일어날지는 알 수 없다**.
 
+## run: 에이전트로 실제 실행
+
+```
+uv run sglab run <팩토리 루트> (--request "<요청>" | --request-file <파일>) [--workdir workspace] [--stage-timeout 900]
+                 [--permission-mode acceptEdits|plan] [--model <모델>] [--max-steps 50] [--log-dir .sglab-run]
+                 [--format text|json] [--yes]
+```
+
+요청 하나를 blueprint 끝까지 **실제 에이전트(Claude Code CLI)** 로 실행한다. **비용이 들고, 격리가 없어 사용자 계정 권한으로 돈다.**
+규칙은 [decisions.md](decisions.md) 의 D26~D30 이다.
+
+| 인자·옵션 | 뜻 |
+|---|---|
+| `--request`, `--request-file` | 처리할 요청(둘 중 하나, 비어 있으면 거부) |
+| `--workdir` | 에이전트의 작업 폴더(기본 `workspace`, git 제외). 팩토리 정의와 겹치거나 파일 시스템 루트면 거부 |
+| `--stage-timeout` | stage 한 번의 제한 시간(초, 기본 900). 넘으면 프로세스 트리를 종료하고 `agent-timeout` |
+| `--permission-mode` | `acceptEdits`(기본, 작업 폴더 편집 자동 허용) 또는 `plan`(읽기 전용으로 돌려 봄) |
+| `--model` | 에이전트 모델. 생략하면 CLI 기본값 |
+| `--max-steps` | 전체 방문 상한(기본 50). `spec → spec` 개정 루프를 끊는 유일한 장치다 |
+| `--log-dir` | 실행 기록 폴더(기본 `.sglab-run`, git 제외). 실행마다 `YYYYMMDD-HHMMSS/` 를 만든다 |
+| `--yes` | 실행 전 확인을 건너뛴다. 비대화형(파이프 등)에서는 필수 |
+
+동작:
+
+- 시작 전에 팩토리·작업 폴더·권한 모드·한도(비용 상한 없음)를 보여 주고 `[y/N]` 을 묻는다.
+- stage 마다 `claude -p` 를 한 번 실행한다. worker 역할별로 도구가 다르다(implement: 편집 + `uv run pytest*`·`uv sync*`, spec: 편집, 그 외 읽기 전용).
+- 분기는 에이전트가 고른다. 게이트는 터미널에서 `응답>` 으로 묻고, 입력이 없으면 `gate-pending` 으로 멈춘다.
+- 진행 상황과 호출별 비용은 stderr, 결과 경로와 총 비용은 stdout 에 나온다. 호출별 프롬프트·응답·거부된 도구 호출은 기록 폴더의 `NN-<stage>-<work|decide>.json`, 전체 결과는 `run.json` 이다.
+- 종료 상태: `completed` 외에 `agent-error`, `agent-timeout`, `agent-not-found`, `gate-pending`, `invalid-choice`, `max-steps` 등. 종료 코드는 `completed` 만 0, 그 밖의 종료는 1, 입력 오류는 2.
+- JSON 출력은 `simulate` 와 같은 모양에 `root`, `logDir`, `request`, `run`(`totalCostUsd`, `agentCalls`)이 더해지고 각 step 에 `run`(요약·비용·소요·턴·거부된 호출)이 붙는다.
+
+알아 둘 것: 먼저 `--max-steps 1 --model claude-haiku-5-5` 로 작게 시험해 본다. 작업 폴더 안의 파일은 에이전트가 지울 수도 있다(`acceptEdits`).
+
 ## simulate·explore 의 JSON 출력
 
 두 명령 모두 `--format json` 으로 기계가 읽는 출력을 낸다(`validate` 와 같은 방식). 기본은 `text` 다.
@@ -163,7 +196,7 @@ PowerShell 에서는 `uv run sglab explore factory --format json | ConvertFrom-J
 | 1 | 검증 오류 발견 (`--strict` 이면 경고 포함) |
 | 2 | 검증을 수행하지 못함 (경로가 디렉터리가 아님 등). 사유는 stderr |
 
-`validate` 기준이다. `simulate`, `explore` 의 종료 코드는 위 절을 본다.
+`validate` 기준이다. `simulate`, `explore` 의 종료 코드는 위 절을, `run` 의 종료 코드는 `run` 절을 본다.
 
 스크립트나 CI 에서는 종료 코드로 판정한다.
 

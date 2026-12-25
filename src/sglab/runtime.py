@@ -14,7 +14,7 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from .context import as_dict, as_list
 from .diagnostics import OfsParseError
@@ -94,10 +94,11 @@ class Step:
     chosen: str | None = None  # 이 stage 를 떠나며 고른 대상(end 포함)
     scope: tuple[str, ...] = ()  # 이 stage 를 감싼 중첩 scope stage 들(바깥부터). 루트면 빈 튜플
     is_scope: bool = False  # 안쪽 stages 를 가진 중첩 scope stage 인가
+    run: dict | None = None  # 에이전트를 실제로 실행했을 때만: summary, costUsd, durationMs, turns, denials (D26)
 
     def to_dict(self) -> dict[str, Any]:
         """`simulate --format json` 의 한 단계. 키 이름은 공개 계약이다(docs/usage.md)."""
-        return {
+        out: dict[str, Any] = {
             "stage": self.stage,
             "worker": self.worker,
             "scope": list(self.scope),
@@ -105,6 +106,9 @@ class Step:
             "gates": dict(self.gates),
             "chosen": self.chosen,
         }
+        if self.run is not None:  # 시뮬레이션 출력은 이 키가 없다(기존 계약 유지)
+            out["run"] = self.run
+        return out
 
 
 @dataclass
@@ -112,9 +116,13 @@ class Trace:
     status: Status = "completed"
     message: str = ""
     steps: list[Step] = field(default_factory=list)
+    meta: dict = field(default_factory=dict)  # 에이전트 실행 요약(totalCostUsd, agentCalls). 시뮬레이션이면 비어 있다
 
     def to_dict(self) -> dict[str, Any]:
-        return {"status": self.status, "message": self.message, "steps": [s.to_dict() for s in self.steps]}
+        out: dict[str, Any] = {"status": self.status, "message": self.message, "steps": [s.to_dict() for s in self.steps]}
+        if self.meta:
+            out["run"] = dict(self.meta)
+        return out
 
     def format(self) -> str:
         lines = []
@@ -123,6 +131,8 @@ class Trace:
             marker = " [scope]" if s.is_scope else ""
             lines.append(f"{i:>3}. {'  ' * len(s.scope)}{s.stage} ({s.worker}){marker}{gates}  -> {s.chosen or '?'}")
         tail = f"상태: {self.status}" + (f" — {self.message}" if self.message else "")
+        if self.meta:
+            tail += f"\n에이전트 호출 {self.meta.get('agentCalls', 0)}회, 총 비용 ${self.meta.get('totalCostUsd', 0):.4f}"
         return "\n".join([*lines, tail])
 
 
@@ -131,6 +141,47 @@ def _candidates(to: Any) -> list[str]:
         return [to]
     names = [e["stage"] for e in as_list(to) if isinstance(e, dict) and isinstance(e.get("stage"), str)]
     return list(dict.fromkeys(names))  # 중복 제거, 순서 유지
+
+
+@dataclass
+class StageContext:
+    """실행기에게 넘기는 현재 지점의 정보."""
+
+    name: str  # stage 이름. 시작점 판단이면 "start"
+    worker: str
+    stage: dict
+    scope: tuple[str, ...]
+    edges: list[dict]  # [{"stage", "when"}]. `to` 가 문자열이면 한 개(when 은 빈 문자열)
+    history: list[Step]  # 지금까지의 방문(현재 stage 포함)
+    step: Step | None  # 현재 방문 기록. 시작점 판단이면 None
+
+
+@dataclass
+class StageOutcome:
+    summary: str
+    next: str | None = None  # 에이전트가 같은 호출에서 고른 다음 stage(게이트가 없고 `to` 가 목록일 때)
+    open_gates: list[str] = field(default_factory=list)
+    meta: dict = field(default_factory=dict)  # costUsd, durationMs, turns, denials
+
+
+class ExecutionStop(Exception):
+    """실행기가 시뮬레이션을 끝내야 할 때 낸다(에이전트 실패, 타임아웃, 게이트 응답 없음 등)."""
+
+    def __init__(self, status: str, message: str):
+        super().__init__(message)
+        self.status = status
+
+
+class Executor(Protocol):
+    """에이전트를 실제로 실행하는 쪽(executor.py). simulate 에 주면 분기를 시나리오 대신 에이전트·사람이 정한다."""
+
+    def run_stage(self, ctx: StageContext) -> StageOutcome: ...
+
+    def gate(self, ctx: StageContext, name: str, gate: dict) -> str: ...
+
+    def decide(self, ctx: StageContext) -> str: ...
+
+    def summary(self) -> dict: ...
 
 
 class _Stop(Exception):
@@ -200,30 +251,58 @@ def load_blueprint(root: str | Path) -> dict:
     return as_dict(as_dict(factory.data if factory else {}).get("blueprint"))
 
 
-def simulate(root: str | Path, scenario: Scenario) -> Trace:
-    """`root` 팩토리의 blueprint 를 시나리오대로 따라간다."""
+def simulate(root: str | Path, scenario: Scenario, executor: Executor | None = None) -> Trace:
+    """`root` 팩토리의 blueprint 를 따라간다. 분기는 시나리오·정책이 정하고, `executor` 를 주면 에이전트가 실제로 실행된다(D26)."""
     blueprint = load_blueprint(root)
     trace = Trace()
     try:
-        _walk(blueprint, scenario, trace)
+        _walk(blueprint, scenario, trace, executor)
     except _Stop as stop:
         trace.status, trace.message = stop.status, str(stop)
+    if executor is not None:
+        trace.meta = executor.summary()
     return trace
 
 
-def _walk(blueprint: dict, scenario: Scenario, trace: Trace) -> None:
+def _walk(blueprint: dict, scenario: Scenario, trace: Trace, executor: Executor | None = None) -> None:
     if "extends" in blueprint:
         raise _Stop("unsupported", "공유 blueprint(extends)는 지원하지 않습니다.")
-    _run_scope(blueprint, START, (), _Cursor(scenario), scenario, trace)
+    _run_scope(blueprint, START, (), _Cursor(scenario), scenario, trace, executor)
 
 
-def _run_scope(scope: dict, start_key: str, path: tuple[str, ...], cursor: _Cursor, scenario: Scenario, trace: Trace) -> None:
+def _edges(to: Any) -> list[dict]:
+    if isinstance(to, str):
+        return [{"stage": to, "when": ""}]
+    return [{"stage": e["stage"], "when": str(e.get("when", ""))} for e in as_list(to) if isinstance(e, dict) and isinstance(e.get("stage"), str)]
+
+
+def _decide(executor: Executor, ctx: StageContext) -> str:
+    """에이전트가 고른 대상. 후보 밖이면 invalid-choice 로 멈춘다."""
+    try:
+        picked = executor.decide(ctx)
+    except ExecutionStop as stop:
+        raise _Stop(stop.status, str(stop)) from stop
+    allowed = [e["stage"] for e in ctx.edges]
+    if picked not in allowed:
+        raise _Stop("invalid-choice", f"'{ctx.name}' 의 선택 '{picked}' 은(는) 후보({', '.join(allowed)})에 없습니다.")
+    return picked
+
+
+def _run_scope(
+    scope: dict, start_key: str, path: tuple[str, ...], cursor: _Cursor, scenario: Scenario, trace: Trace,
+    executor: Executor | None = None,
+) -> None:
     """scope 하나를 `start` 에서 `end` 까지 따라간다. 중첩 scope stage 를 만나면 재귀로 들어간다.
 
     `end` 는 **그 scope 만** 끝낸다. 중첩 scope 가 끝나면 호출한 쪽이 그 stage 의 `to` 를 이어서 따른다(D23).
     """
     stages = as_dict(scope.get("stages"))
-    current = cursor.choose(start_key, as_dict(scope.get("start")).get("to"))
+    start_to = as_dict(scope.get("start")).get("to")
+    if executor is not None and not isinstance(start_to, str):
+        ctx = StageContext(start_key, "", scope, path, _edges(start_to), trace.steps, None)
+        current = _decide(executor, ctx)
+    else:
+        current = cursor.choose(start_key, start_to)
     while current != END:
         if len(trace.steps) >= scenario.max_steps:
             raise _Stop("step-limit", f"{scenario.max_steps}단계를 넘어서 멈췄습니다(순환이 끝나지 않음). {_repeat_summary(trace)}")
@@ -233,11 +312,36 @@ def _run_scope(scope: dict, start_key: str, path: tuple[str, ...], cursor: _Curs
 
         step = Step(stage=current, worker=str(stage.get("worker", "")), scope=path, is_scope="stages" in stage)
         trace.steps.append(step)
-        for gate in as_dict(stage.get("gates")):
-            response = cursor.gate_response(gate)
-            if response is not None:
-                step.gates[gate] = response
+        ctx = StageContext(current, step.worker, stage, path, _edges(stage.get("to")), trace.steps, step)
+
+        outcome: StageOutcome | None = None
+        if executor is not None and not step.is_scope:
+            try:
+                outcome = executor.run_stage(ctx)
+                step.run = {"summary": outcome.summary, **outcome.meta}
+                gates = as_dict(stage.get("gates"))
+                for gate in outcome.open_gates:
+                    step.gates[gate] = executor.gate(ctx, gate, as_dict(gates.get(gate)))
+            except ExecutionStop as stop:
+                raise _Stop(stop.status, str(stop)) from stop
+        elif executor is None:
+            for gate in as_dict(stage.get("gates")):
+                response = cursor.gate_response(gate)
+                if response is not None:
+                    step.gates[gate] = response
 
         if step.is_scope:
-            _run_scope(stage, f"{current}/{START}", (*path, current), cursor, scenario, trace)
-        current = step.chosen = cursor.choose(current, stage.get("to"))
+            _run_scope(stage, f"{current}/{START}", (*path, current), cursor, scenario, trace, executor)
+
+        to = stage.get("to")
+        if executor is None:
+            current = step.chosen = cursor.choose(current, to)
+        elif isinstance(to, str):
+            current = step.chosen = to
+        elif outcome is not None and outcome.next is not None and not step.gates:
+            allowed = [e["stage"] for e in ctx.edges]
+            if outcome.next not in allowed:
+                raise _Stop("invalid-choice", f"'{current}' 의 선택 '{outcome.next}' 은(는) 후보({', '.join(allowed)})에 없습니다.")
+            current = step.chosen = outcome.next
+        else:
+            current = step.chosen = _decide(executor, ctx)

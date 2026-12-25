@@ -4,8 +4,8 @@ sglab 에서 작업하는 에이전트와 사람을 위한 안내.
 
 ## 목적과 범위
 
-OFS(Open Factory Spec) v0.2.0 **학습 프로젝트**. 범위는 파서 + 검증기(P0)와, 에이전트 없이 blueprint 를 따라가는 미니 런타임(`simulate`, `explore`)이다.
-에이전트 실행(Claude Code CLI 연동), 대시보드, 컨테이너/VM 환경은 보류 상태이므로 범위를 넓히기 전에 사용자에게 먼저 묻는다.
+OFS(Open Factory Spec) v0.2.0 **학습 프로젝트**. 범위는 파서 + 검증기(P0)와, 에이전트 없이 blueprint 를 따라가는 미니 런타임(`simulate`, `explore`), 그리고 Claude Code CLI 로 stage 를 실행하는 `run` 이다.
+대시보드, 컨테이너/VM 환경은 보류 상태이므로 범위를 넓히기 전에 사용자에게 먼저 묻는다.
 
 ## 명령
 
@@ -17,6 +17,7 @@ uv run sglab validate factory               # 운영 팩토리
 uv run sglab simulate factory --scenario tests/fixtures/scenarios/memo-app-revise.yaml   # 시나리오대로 따라가기
 uv run sglab simulate factory --policy loop --max-steps 8   # 시나리오 없이 순환 시험
 uv run sglab explore factory                # 모든 경로·순환·막다른 stage 분석
+uv run sglab run factory --request "..."    # 에이전트 실행(비용 발생, 사용자 계정 권한). 테스트에서는 절대 실제 claude 를 부르지 않는다
 uv run python tools/materialize_broken.py   # tests/fixtures/broken 재생성
 ```
 
@@ -28,7 +29,7 @@ uv run python tools/materialize_broken.py   # tests/fixtures/broken 재생성
   `docs/decisions.md` 에 결정을 기록한다.
 - **스키마와 불변식 분담:** 스키마가 이미 잡는 규칙은 `invariants.py` 에서 다시 검사하지 않는다(중복 보고 방지).
 - **스펙 밖 검사:** 스펙에 없는 검사는 진단의 `spec` 을 `ext` 로 표시하고 보통 `warning` 으로 둔다.
-- **런타임 의미:** 스펙이 정하지 않은 실행 의미(전이 선택, 게이트, 상한 등)는 코드로 덮어쓰지 말고 `docs/decisions.md`(D19~D25)에 기록한다. 에이전트는 실행하지 않는다.
+- **런타임 의미:** 스펙이 정하지 않은 실행 의미(전이 선택, 게이트, 상한 등)는 코드로 덮어쓰지 말고 `docs/decisions.md`(D19~D25, 에이전트 실행은 D26~D30)에 기록한다. `simulate`·`explore` 는 에이전트를 실행하지 않는다. 테스트는 가짜 claude(`tests/fixtures/fake_claude.py`)만 쓴다.
 - **줄바꿈:** LF 로 통일한다(`.gitattributes`). `src/sglab/ofs_schemas/` 의 CRLF 사본은 수정 금지 규칙에 따라 그대로 둔다.
 - **샘플 변경 시:** `templates/memo-app` 을 고치면 `tools/materialize_broken.py` 를 다시 실행한다.
 - 비밀 값은 어떤 파일에도 쓰지 않는다(OFS 는 비밀의 **이름**만 적는다).
@@ -37,10 +38,10 @@ uv run python tools/materialize_broken.py   # tests/fixtures/broken 재생성
 
 - Windows 네이티브, 격리 없음. 프로젝트 폴더는 `C:\Cloud Files\sglab` 이다(OneDrive 밖).
 - 이 노트북에서 `uv sync` 가 하드링크 오류(os error 396)나 "다른 프로세스가 사용 중"(os error 32)으로 실패하면 `uv sync --no-cache` 로 설치한다. `pyproject.toml` 의 `link-mode = "copy"` 는 이 때문에 설정했다.
-- 후속 단계에서 Claude Code CLI 를 자동 실행하려면 권한 모드, 타임아웃, 작업 폴더 제한을 **먼저** 정한다
+- `run` 의 권한 모드(`acceptEdits`), 타임아웃(stage 당 900초), 작업 폴더(`workspace/`)는 D29 에 정했다. 이를 느슨하게 바꾸기 전에 사용자에게 먼저 묻는다
   (격리가 없으므로 에이전트는 사용자 계정 권한으로 돈다).
 
 ## 구조
 
 `parse.py`(형식) → `loader.py`(트리) → `schema_validate.py`(파일 단위) → `invariants.py` + `blueprint.py`(파일 사이).
-진입점은 `validate.py`, CLI 는 `cli.py`. 그 위에 미니 런타임이 있다: `runtime.py`(simulate, 시나리오·정책) 와 `explore.py`(모든 경로 분석). 둘 다 검증을 통과한 팩토리만 다룬다. 자세한 표는 README 참고.
+진입점은 `validate.py`, CLI 는 `cli.py`. 그 위에 미니 런타임이 있다: `runtime.py`(simulate, 시나리오·정책) 와 `explore.py`(모든 경로 분석). 그 위에 `agent.py`(`claude -p` 호출·명령 구성)와 `executor.py`(프롬프트·게이트·기록)가 `runtime.simulate` 에 실행기로 꽂힌다(`sglab run`). 모두 검증을 통과한 팩토리만 다룬다. 자세한 표는 README 참고.

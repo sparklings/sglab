@@ -1,0 +1,226 @@
+"""에이전트 실행기: blueprint 를 따라가며 각 stage 를 실제 에이전트로 실행한다. (docs/decisions.md D26~D30)
+
+runtime.simulate 의 `Executor` 구현이다. stage 하나는 `claude -p` 한 번이고(세션은 남기지 않는다),
+stage 사이의 전달은 에이전트가 쓴 `summary` 로만 한다. 호출은 agent.py 가 하고, 여기서는 프롬프트·스키마·게이트·기록을 맡는다.
+
+- 전이 선택: 에이전트가 구조화 응답의 `next` 로 고른다. 후보가 하나뿐이면 묻지 않는다. 게이트가 있는 stage 는
+  사람의 응답을 받은 **뒤에** 별도의 읽기 전용 호출(decide)로 고른다(응답이 분기를 좌우할 수 있으므로).
+- 게이트: 조건(`when`)이 없으면 항상, 있으면 에이전트가 `openGates` 로 판단해 열고, 사람이 터미널에서 응답한다.
+  응답이 없으면(EOF 등) `gate-pending` 으로 멈춘다.
+- 기록: `log_dir` 에 호출마다 JSON 한 개(프롬프트, 응답, 비용, 거부된 도구 호출)를 남긴다.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from .agent import READ_TOOLS, AgentConfig, AgentError, AgentResult, call_agent, tools_for_role
+from .context import as_dict
+from .loader import load_factory
+from .runtime import ExecutionStop, ScenarioError, StageContext, StageOutcome
+
+_GATE_RETRIES = 3
+
+AgentFn = Callable[..., AgentResult]
+
+
+def check_workdir(workdir: Path, factory_root: Path) -> Path:
+    """작업 폴더가 팩토리 정의와 겹치거나 파일 시스템 루트면 거부한다(에이전트가 정의나 소스를 고치지 못하게)."""
+    wd, fr = workdir.resolve(), factory_root.resolve()
+    if wd.parent == wd:
+        raise ScenarioError("작업 폴더가 파일 시스템 루트입니다.")
+    if fr == wd or fr.is_relative_to(wd) or wd.is_relative_to(fr):
+        raise ScenarioError(f"작업 폴더({wd})가 팩토리 정의({fr})와 겹칩니다. 에이전트가 정의를 고칠 수 있어 거부합니다.")
+    return wd
+
+
+class AgentExecutor:
+    def __init__(
+        self,
+        *,
+        config: AgentConfig,
+        request: str,
+        factory_root: Path,
+        workers: dict[str, dict],
+        skills: list[tuple[str, str, str | None]],
+        log_dir: Path | None = None,
+        ask: Callable[[str], str] | None = None,
+        progress: Callable[[str], None] | None = None,
+        agent: AgentFn = call_agent,
+    ):
+        self.config = config
+        self.request = request.strip()
+        self.factory_root = factory_root
+        self.workers = workers  # 이름 -> {"role", "body"}
+        self.skills = skills  # (이름, 본문, 소유 worker 또는 None=공용)
+        self.log_dir = log_dir
+        self.ask = ask or (lambda prompt: input(prompt))  # 호출 시점의 input 을 쓴다(테스트에서 바꿔 끼울 수 있게)
+        self.say = progress or (lambda msg: print(msg, file=sys.stderr, flush=True))
+        self.agent = agent
+        self.total_cost = 0.0
+        self.calls = 0
+
+    @classmethod
+    def from_factory(cls, root: str | Path, **kwargs: Any) -> AgentExecutor:
+        root = Path(root)
+        tree = load_factory(root)
+        workers = {r.name: {"role": r.data.get("workerRole"), "body": r.body or ""} for r in tree.of_kind("worker")}
+        skills: list[tuple[str, str, str | None]] = []
+        for r in tree.of_kind("skill"):
+            parts = r.name.split("/")
+            owner = parts[1] if parts[0] == "workers" and len(parts) > 1 else None
+            skills.append((r.name, r.body or "", owner))
+        return cls(factory_root=root, workers=workers, skills=skills, **kwargs)
+
+    # ---- Executor 프로토콜 ----
+    def summary(self) -> dict:
+        return {"totalCostUsd": round(self.total_cost, 6), "agentCalls": self.calls}
+
+    def run_stage(self, ctx: StageContext) -> StageOutcome:
+        gates = as_dict(ctx.stage.get("gates"))
+        always = [g for g, d in gates.items() if not as_dict(d).get("when")]
+        conditional = [g for g in gates if g not in always]
+        candidates = [e["stage"] for e in ctx.edges]
+        ask_next = isinstance(ctx.stage.get("to"), list) and len(candidates) > 1 and not gates
+
+        props: dict[str, Any] = {"summary": {"type": "string"}}
+        required = ["summary"]
+        if conditional:
+            props["openGates"] = {"type": "array", "items": {"type": "string", "enum": conditional}}
+            required.append("openGates")
+        if ask_next:
+            props["next"] = {"type": "string", "enum": candidates}
+            required.append("next")
+        schema = {"type": "object", "properties": props, "required": required}
+
+        role = self.workers.get(ctx.worker, {}).get("role")
+        result = self._call(ctx, "work", self._work_prompt(ctx, gates, always, conditional, ask_next),
+                            self._system(ctx), tools_for_role(role), schema)
+        data = result.structured or {}
+        text = str(data.get("summary") or result.text).strip()
+        opened = [*always, *[g for g in data.get("openGates", []) if g in conditional]]
+        return StageOutcome(
+            summary=text,
+            next=data.get("next") if ask_next else None,
+            open_gates=opened,
+            meta={"costUsd": result.cost_usd, "durationMs": result.duration_ms, "turns": result.turns, "denials": result.denials},
+        )
+
+    def gate(self, ctx: StageContext, name: str, gate: dict) -> str:
+        self.say(f"\n[게이트 {name}] stage '{ctx.name}': {gate.get('prompt', '')}\n  기대하는 응답: {gate.get('outputs', '')}")
+        for _ in range(_GATE_RETRIES):
+            try:
+                answer = self.ask("응답> ")
+            except EOFError:
+                break
+            if answer.strip():
+                return answer.strip()
+        raise ExecutionStop("gate-pending", f"게이트 '{name}'(stage '{ctx.name}')에 응답이 없어 멈췄습니다.")
+
+    def decide(self, ctx: StageContext) -> str:
+        candidates = [e["stage"] for e in ctx.edges]
+        if len(candidates) == 1:
+            return candidates[0]  # 고를 것이 없다
+        schema = {
+            "type": "object",
+            "properties": {"next": {"type": "string", "enum": candidates}, "reason": {"type": "string"}},
+            "required": ["next", "reason"],
+        }
+        edges = "\n".join(f"- {e['stage']}: {e['when'] or '(조건 없음)'}" for e in ctx.edges)
+        prompt = (
+            f"# 요청\n{self.request}\n\n# 진행 기록\n{self._history(ctx, include_current=True)}\n\n"
+            f"# 판단할 것\n'{ctx.name}' 다음에 어느 stage 로 갈지 고른다. 후보와 조건(자연어):\n{edges}\n\n"
+            "진행 기록(특히 게이트 응답과 마지막 요약)을 근거로 조건에 맞는 후보 하나를 next 에 고르고 reason 에 한 줄로 근거를 적는다."
+        )
+        result = self._call(ctx, "decide", prompt, "당신은 workflow 의 다음 단계를 고르는 판단자다. 도구는 필요한 만큼만 읽기로 쓴다.",
+                            READ_TOOLS, schema, permission_mode="plan")
+        picked = (result.structured or {}).get("next")
+        if not isinstance(picked, str):
+            raise ExecutionStop("agent-error", f"stage '{ctx.name}' 의 다음 단계 판단 응답에 next 가 없습니다.")
+        return picked
+
+    # ---- 프롬프트 ----
+    def _system(self, ctx: StageContext) -> str:
+        body = self.workers.get(ctx.worker, {}).get("body", "").strip()
+        skills = [text.strip() for _, text, owner in self.skills if owner in (None, ctx.worker) and text.strip()]
+        parts = [body] if body else []
+        parts.append(
+            "# 작업 규칙\n"
+            "- 작업 폴더(현재 폴더)에서만 일한다. 폴더 밖 파일은 읽거나 쓸 수 없다.\n"
+            "- 허용되지 않은 도구 호출은 자동으로 거부된다. 거부되면 우회하지 말고 summary 에 적는다.\n"
+            "- 응답은 지정한 JSON 스키마로만 한다. summary 에는 다음 단계가 알아야 할 모든 것"
+            "(결정, 바꾼 파일, 테스트 결과)을 적는다. 다음 단계는 이 요약만 볼 수 있다."
+        )
+        if skills:
+            parts.append("# 스킬\n" + "\n\n".join(skills))
+        return "\n\n".join(parts)
+
+    def _stage_prompt(self, stage: dict) -> str:
+        prompt = stage.get("prompt")
+        if isinstance(prompt, dict) and isinstance(prompt.get("file"), str):
+            path = self.factory_root / Path(*prompt["file"].replace("\\", "/").split("/"))
+            return path.read_text(encoding="utf-8").replace("\r\n", "\n").strip()
+        return str(prompt or "").strip()
+
+    def _history(self, ctx: StageContext, *, include_current: bool = False) -> str:
+        lines = []
+        for s in ctx.history:
+            if (s is ctx.step and not include_current) or s.run is None:
+                continue
+            gates = "".join(f"\n  게이트 {k}: {v}" for k, v in s.gates.items())
+            lines.append(f"- {s.stage} ({s.worker}): {s.run.get('summary', '')}{gates}")
+        return "\n".join(lines) or "(아직 없음. 첫 단계)"
+
+    def _work_prompt(self, ctx: StageContext, gates: dict, always: list[str], conditional: list[str], ask_next: bool) -> str:
+        parts = [
+            f"# 요청\n{self.request}",
+            f"# 지금까지의 진행\n{self._history(ctx)}",
+            f"# 현재 단계: {ctx.name} (담당: {ctx.worker})\n{self._stage_prompt(ctx.stage)}",
+        ]
+        if ctx.stage.get("inputs"):
+            parts.append(f"입력: {ctx.stage['inputs']}")
+        if ctx.stage.get("outputs"):
+            parts.append(f"기대 산출: {ctx.stage['outputs']}")
+        if gates:
+            lines = [f"- {g}: 항상 열린다(사람이 응답한다)." for g in always]
+            lines += [f"- {g}: 열리는 조건: {as_dict(gates[g]).get('when')}. 해당하면 openGates 에 넣는다." for g in conditional]
+            parts.append("# 게이트(사람 승인)\n" + "\n".join(lines))
+        if ask_next:
+            edges = "\n".join(f"- {e['stage']}: {e['when']}" for e in ctx.edges)
+            parts.append(f"# 다음 단계 후보\n{edges}\n작업 결과에 맞는 후보 하나를 next 에 고른다.")
+        return "\n\n".join(parts)
+
+    # ---- 호출·기록 ----
+    def _call(self, ctx: StageContext, kind: str, prompt: str, system: str, tools: tuple[str, ...], schema: dict,
+              permission_mode: str | None = None) -> AgentResult:
+        self.calls += 1
+        n = self.calls
+        self.say(f"▶ {ctx.name} ({ctx.worker or '-'}) {kind} …")
+        started = time.monotonic()
+        try:
+            result = self.agent(self.config, prompt, tools=tools, schema=schema, system_prompt=system, permission_mode=permission_mode)
+        except AgentError as err:
+            self._log(n, ctx, kind, {"prompt": prompt, "systemPrompt": system, "tools": list(tools), "error": str(err), "status": err.status})
+            raise ExecutionStop(err.status, f"stage '{ctx.name}': {err}") from err
+        self.total_cost += result.cost_usd
+        self._log(n, ctx, kind, {
+            "prompt": prompt, "systemPrompt": system, "tools": list(tools), "structured": result.structured, "text": result.text,
+            "costUsd": result.cost_usd, "durationMs": result.duration_ms, "turns": result.turns, "denials": result.denials,
+        })
+        denied = f"  (거부된 도구 호출 {len(result.denials)}건)" if result.denials else ""
+        self.say(f"  ✓ {ctx.name} {kind}  {time.monotonic() - started:.1f}s  ${result.cost_usd:.4f}{denied}")
+        return result
+
+    def _log(self, n: int, ctx: StageContext, kind: str, payload: dict) -> None:
+        if self.log_dir is None:
+            return
+        self.log_dir.mkdir(parents=True, exist_ok=True)
+        data = {"stage": ctx.name, "worker": ctx.worker, "kind": kind, **payload}
+        (self.log_dir / f"{n:02d}-{ctx.name}-{kind}.json").write_text(
+            json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n"
+        )

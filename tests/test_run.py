@@ -1,0 +1,247 @@
+"""에이전트 실행(`sglab run`, AgentExecutor) 테스트. 가짜 에이전트만 쓰므로 비용이 들지 않는다. docs/decisions.md D26~D30."""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+from pathlib import Path
+
+import pytest
+
+from sglab.agent import READ_TOOLS, AgentConfig, AgentError, AgentResult
+from sglab.cli import main
+from sglab.executor import AgentExecutor
+from sglab.runtime import Scenario, simulate
+
+ROOT = Path(__file__).resolve().parent.parent
+FACTORY = ROOT / "factory"
+FAKE = Path(__file__).resolve().parent / "fixtures" / "fake_claude.py"
+
+
+class FakeAgent:
+    """call_agent 대역. 프롬프트에서 호출 종류·stage 를 읽어 미리 정한 응답을 돌려준다."""
+
+    def __init__(self, script: dict):
+        self.script = script
+        self.calls: list[dict] = []
+
+    def __call__(self, cfg, prompt, *, tools, schema, system_prompt="", permission_mode=None) -> AgentResult:
+        if "# 판단할 것" in prompt:
+            key = "decide:" + re.search(r"'([^']+)' 다음에", prompt).group(1)
+        else:
+            key = "work:" + re.search(r"# 현재 단계: (\S+)", prompt).group(1)
+        self.calls.append({"key": key, "prompt": prompt, "tools": tools, "schema": schema, "mode": permission_mode, "system": system_prompt})
+        resp = self.script[key]
+        if isinstance(resp, Exception):
+            raise resp
+        return AgentResult(text="", structured=resp, cost_usd=0.1, duration_ms=10, turns=1, denials=[], session_id="s")
+
+    def keys(self) -> list[str]:
+        return [c["key"] for c in self.calls]
+
+
+def make(tmp_path, agent, ask=None) -> AgentExecutor:
+    return AgentExecutor.from_factory(
+        FACTORY, config=AgentConfig(workdir=tmp_path / "ws"), request="메모에 태그를 추가해줘",
+        log_dir=tmp_path / "log", ask=ask, progress=lambda msg: None, agent=agent,
+    )
+
+
+def run(executor) -> object:
+    return simulate(FACTORY, Scenario(max_steps=20), executor)
+
+
+FULL = {
+    "work:triage": {"summary": "범위 작음", "next": "implement"},
+    "work:implement": {"summary": "구현 완료, pytest 통과"},
+    "work:review": {"summary": "문제 없음", "next": "handoff"},
+    "work:handoff": {"summary": "전달 완료"},
+}
+
+
+class TestFlow:
+    def test_completes_the_whole_blueprint(self, tmp_path):
+        agent = FakeAgent(FULL)
+        executor = make(tmp_path, agent)
+        trace = run(executor)
+        assert trace.status == "completed"
+        assert [s.stage for s in trace.steps] == ["triage", "implement", "review", "handoff"]
+        assert agent.keys() == ["work:triage", "work:implement", "work:review", "work:handoff"]  # 후보가 하나뿐이면 decide 를 부르지 않는다
+        assert executor.summary() == {"totalCostUsd": 0.4, "agentCalls": 4}
+        assert trace.meta == {"totalCostUsd": 0.4, "agentCalls": 4}
+
+    def test_summaries_are_passed_to_the_next_stage(self, tmp_path):
+        agent = FakeAgent(FULL)
+        run(make(tmp_path, agent))
+        review_prompt = agent.calls[2]["prompt"]
+        assert "구현 완료, pytest 통과" in review_prompt and "메모에 태그를 추가해줘" in review_prompt
+
+    def test_tools_follow_the_worker_role(self, tmp_path):
+        agent = FakeAgent(FULL)
+        run(make(tmp_path, agent))
+        tools = {c["key"]: c["tools"] for c in agent.calls}
+        assert tools["work:triage"] == READ_TOOLS and tools["work:review"] == READ_TOOLS
+        assert "Bash" in tools["work:implement"] and "Edit" in tools["work:implement"]
+        assert "Bash" not in tools["work:handoff"]
+
+    def test_next_is_asked_only_when_there_are_several_candidates(self, tmp_path):
+        agent = FakeAgent(FULL)
+        run(make(tmp_path, agent))
+        by_key = {c["key"]: c["schema"] for c in agent.calls}
+        assert by_key["work:triage"]["properties"]["next"]["enum"] == ["spec", "implement", "handoff"]
+        assert "next" not in by_key["work:implement"]["properties"]  # to: review (하나)
+
+    def test_logs_are_written_per_call(self, tmp_path):
+        run(make(tmp_path, FakeAgent(FULL)))
+        names = sorted(p.name for p in (tmp_path / "log").iterdir())
+        assert names == ["01-triage-work.json", "02-implement-work.json", "03-review-work.json", "04-handoff-work.json"]
+        data = json.loads((tmp_path / "log" / names[0]).read_text(encoding="utf-8"))
+        assert data["stage"] == "triage" and data["costUsd"] == 0.1 and "메모에 태그" in data["prompt"]
+
+    def test_picking_outside_the_candidates_stops(self, tmp_path):
+        script = {**FULL, "work:triage": {"summary": "x", "next": "nowhere"}}
+        trace = run(make(tmp_path, FakeAgent(script)))
+        assert trace.status == "invalid-choice"
+
+
+class TestGates:
+    SPEC_FLOW = {
+        "work:triage": {"summary": "스키마 변경", "next": "spec"},
+        "work:spec": {"summary": "스펙 작성", "openGates": ["schema_signoff"]},
+        "decide:spec": {"next": "implement", "reason": "승인됨"},
+        "work:implement": {"summary": "구현"},
+        "work:review": {"summary": "통과", "next": "handoff"},
+        "work:handoff": {"summary": "끝"},
+    }
+
+    def test_human_answer_feeds_the_decision(self, tmp_path):
+        agent = FakeAgent(self.SPEC_FLOW)
+        asked: list[str] = []
+        trace = run(make(tmp_path, agent, ask=lambda p: asked.append(p) or "approved"))
+        assert trace.status == "completed" and asked == ["응답> "]
+        assert trace.steps[1].gates == {"schema_signoff": "approved"}
+        decide = next(c for c in agent.calls if c["key"] == "decide:spec")
+        assert "approved" in decide["prompt"]  # 사람의 응답이 분기 판단의 근거로 전달된다
+        assert decide["mode"] == "plan" and decide["tools"] == READ_TOOLS
+        # 게이트가 있는 stage 는 작업 호출에서 next 를 묻지 않는다
+        assert "next" not in agent.calls[1]["schema"]["properties"]
+
+    def test_no_answer_stops_with_gate_pending(self, tmp_path):
+        def eof(prompt):
+            raise EOFError
+
+        agent = FakeAgent(self.SPEC_FLOW)
+        trace = run(make(tmp_path, agent, ask=eof))
+        assert trace.status == "gate-pending"
+        assert "decide:spec" not in agent.keys()
+
+    def test_blank_answers_are_retried_then_stop(self, tmp_path):
+        answers = iter(["", "  ", ""])
+        trace = run(make(tmp_path, FakeAgent(self.SPEC_FLOW), ask=lambda p: next(answers)))
+        assert trace.status == "gate-pending"
+
+    def test_gate_stays_closed_when_the_agent_does_not_open_it(self, tmp_path):
+        script = {**self.SPEC_FLOW, "work:spec": {"summary": "스키마 변경 없음", "openGates": []}}
+        agent = FakeAgent(script)
+        trace = run(make(tmp_path, agent, ask=lambda p: pytest.fail("묻지 않아야 한다")))
+        assert trace.status == "completed" and trace.steps[1].gates == {}
+        # 게이트를 정의한 stage 는 열리지 않아도 작업 호출에서 next 를 묻지 않고, 별도의 decide 로 고른다.
+        assert "decide:spec" in agent.keys()
+
+
+class TestFailures:
+    @pytest.mark.parametrize("status", ["agent-error", "agent-timeout", "agent-not-found"])
+    def test_agent_failures_become_trace_status(self, tmp_path, status):
+        script = {**FULL, "work:implement": AgentError(status, "실패")}
+        executor = make(tmp_path, FakeAgent(script))
+        trace = run(executor)
+        assert trace.status == status and "implement" in trace.message
+        assert [s.stage for s in trace.steps][-1] == "implement" or trace.steps[-1].stage == "triage"
+        log = json.loads((tmp_path / "log" / "02-implement-work.json").read_text(encoding="utf-8"))
+        assert log["status"] == status and "costUsd" not in log
+
+
+# ---- CLI ----
+
+
+@pytest.fixture
+def stub(tmp_path, monkeypatch):
+    """SGLAB_AGENT_COMMAND 를 가짜 claude 로 돌리고, 응답을 심는 함수를 돌려준다."""
+    monkeypatch.setenv("SGLAB_AGENT_COMMAND", json.dumps([sys.executable, str(FAKE)]))
+    log = tmp_path / "calls.jsonl"
+    monkeypatch.setenv("FAKE_CLAUDE_LOG", str(log))
+
+    def install(script: dict) -> Path:
+        path = tmp_path / "script.json"
+        path.write_text(json.dumps(script, ensure_ascii=False), encoding="utf-8")
+        monkeypatch.setenv("FAKE_CLAUDE_SCRIPT", str(path))
+        return log
+
+    return install
+
+
+def cli(tmp_path, *extra, root=FACTORY) -> list[str]:
+    return ["run", str(root), "--request", "간단한 질문", "--workdir", str(tmp_path / "ws"), "--log-dir", str(tmp_path / "runs"), *extra]
+
+
+SHORT = {
+    "work:triage": {"structured": {"summary": "단순 질문", "next": "handoff"}},
+    "work:handoff": {"structured": {"summary": "답변함"}},
+}
+
+
+class TestCli:
+    def test_runs_to_completion_with_json_output(self, tmp_path, stub, capsys):
+        log = stub(SHORT)
+        code = main(cli(tmp_path, "--yes", "--format", "json"))
+        out = json.loads(capsys.readouterr().out)
+        assert code == 0 and out["status"] == "completed"
+        assert [s["stage"] for s in out["steps"]] == ["triage", "handoff"]
+        assert out["run"]["agentCalls"] == 2 and out["run"]["totalCostUsd"] == pytest.approx(0.02)
+        assert (Path(out["logDir"]) / "run.json").exists()
+        assert len(log.read_text(encoding="utf-8").splitlines()) == 2
+        assert (tmp_path / "ws").is_dir()
+
+    def test_text_output_reports_cost(self, tmp_path, stub, capsys):
+        stub(SHORT)
+        assert main(cli(tmp_path, "--yes")) == 0
+        assert "에이전트 호출 2회" in capsys.readouterr().out
+
+    def test_non_completed_run_exits_1(self, tmp_path, stub):
+        stub({"work:triage": {"exit": 3, "stderr": "boom"}})
+        assert main(cli(tmp_path, "--yes")) == 1
+
+    def test_requires_yes_when_not_interactive(self, tmp_path, stub):
+        log = stub(SHORT)
+        assert main(cli(tmp_path)) == 2
+        assert not log.exists()  # 확인 없이는 에이전트를 부르지 않는다
+
+    def test_empty_request_is_rejected(self, tmp_path, stub):
+        log = stub(SHORT)
+        args = cli(tmp_path, "--yes")
+        args[args.index("--request") + 1] = "   "
+        assert main(args) == 2 and not log.exists()
+
+    @pytest.mark.parametrize("workdir", [FACTORY, ROOT, FACTORY / "stages"])
+    def test_workdir_overlapping_the_factory_is_rejected(self, tmp_path, stub, workdir):
+        log = stub(SHORT)
+        args = cli(tmp_path, "--yes")
+        args[args.index("--workdir") + 1] = str(workdir)
+        assert main(args) == 2 and not log.exists()
+
+    def test_invalid_factory_never_reaches_the_agent(self, tmp_path, stub):
+        log = stub(SHORT)
+        empty = tmp_path / "empty"
+        empty.mkdir()
+        assert main(cli(tmp_path, "--yes", root=empty)) == 2 and not log.exists()
+
+    @pytest.mark.parametrize("flag,value", [("--max-steps", "0"), ("--stage-timeout", "0")])
+    def test_limits_must_be_positive(self, tmp_path, stub, flag, value):
+        log = stub(SHORT)
+        assert main(cli(tmp_path, "--yes", flag, value)) == 2 and not log.exists()
+
+    def test_max_steps_stops_the_run(self, tmp_path, stub):
+        log = stub(SHORT)
+        assert main(cli(tmp_path, "--yes", "--max-steps", "1")) == 1
+        assert len(log.read_text(encoding="utf-8").splitlines()) == 1

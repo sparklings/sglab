@@ -37,8 +37,9 @@ sglab simulate / explore <루트>
   └────────────────────────────────┘
 ```
 
-두 모드 모두 **검증을 통과한 팩토리만** 다룬다. 에이전트는 실행하지 않고, `extends`(공유 blueprint)는 내려받지 않으므로 `unsupported` 로 멈춘다.
+세 가지 모두 **검증을 통과한 팩토리만** 다룬다. `simulate`·`explore` 는 에이전트를 실행하지 않고, `extends`(공유 blueprint)는 내려받지 않으므로 `unsupported` 로 멈춘다.
 실행 의미(전이 선택, 게이트, 상한, 중첩 scope, 정책, 탐색)는 [decisions.md](decisions.md) 의 D19~D25 다.
+`sglab run` 은 `runtime.simulate` 에 `Executor`(`executor.AgentExecutor`)를 꽂아 쓴다. 시나리오 대신 에이전트가 분기를 고르고 사람이 게이트에 응답하며, `agent.call_agent` 가 `claude -p` 를 한 번 실행한다. 규칙은 D26~D30 이다.
 
 ## 모듈별 책임
 
@@ -52,7 +53,9 @@ sglab simulate / explore <루트>
 | `blueprint.py` | blueprint 그래프 분석(이름 유일성, 전이 대상, end 도달성, 워커 포함 순환, prompt 파일) | |
 | `validate.py` | 위 단계를 묶는 진입점. 파싱 실패가 있으면 3단계를 건너뜀 | |
 | `explore.py` | 탐색 모드. blueprint 를 상태 그래프로 보고 모든 완료 경로, 순환(SCC), 막다른 stage, 도달 불가 stage 를 분석한다 | `when` 의 참거짓 판단, 공유 blueprint(`extends`) 해석 |
-| `runtime.py` | 미니 런타임. 검증을 통과한 팩토리의 blueprint 를 시나리오대로 따라가며 방문 기록(`Trace`)을 만든다 | 에이전트 실행, 공유 blueprint(`extends`) 해석 |
+| `runtime.py` | 미니 런타임. 검증을 통과한 팩토리의 blueprint 를 시나리오대로 따라가며 방문 기록(`Trace`)을 만든다 | 공유 blueprint(`extends`) 해석. 에이전트는 `executor` 를 받았을 때만 실행 |
+| `agent.py` | `claude -p` 한 번 호출: 명령 구성(안전 플래그, 역할별 도구, 허용 목록), 타임아웃과 프로세스 트리 종료, 출력 파싱 | 프롬프트 내용, blueprint 해석 |
+| `executor.py` | `AgentExecutor`: 프롬프트·스키마 구성, 게이트 응답, decide 호출, 호출별 기록, 작업 폴더 검사 | 프로세스 실행(agent.py), 순회(runtime.py) |
 | `diagnostics.py` | `Diagnostic`(심각도, 코드, 메시지, 파일, 위치, SPEC 절)과 `OfsParseError` | |
 | `cli.py`, `__main__.py` | 명령줄. 콘솔 출력을 UTF-8 로 맞춘다 | |
 | `ofs_schemas/` | 업스트림 스키마 원본 사본. **수정 금지** | |
@@ -105,6 +108,8 @@ OFS 스키마에는 `$id` 가 없고 상대 `$ref` 를 쓴다. `schema_validate.
 | `tests/test_cli.py` | 출력, 종료 코드, JSON |
 | `tests/test_explore.py` | 탐색 모드(경로 열거, 순환, 막다른 stage, 중첩 scope, `explore` CLI) |
 | `tests/test_runtime.py` | 미니 런타임(시나리오, 전이·게이트·상한, 중첩 scope, `simulate` CLI) |
+| `tests/test_agent.py` | `claude -p` 명령 구성과 호출(가짜 claude `tests/fixtures/fake_claude.py`) |
+| `tests/test_run.py` | 에이전트 실행(전체 흐름, 게이트, 실패 상태, `run` CLI). 실제 claude 는 부르지 않는다 |
 | `tests/test_broken_examples.py` | `tests/fixtures/broken/*` 가 기대 코드를 낸다 |
 | `tests/helpers.py`, `conftest.py` | `memo_app`, `factory_copy` 픽스처와 `mutate_yaml`, `mutate_md`, `edit_text`, `codes` |
 
@@ -134,6 +139,6 @@ OFS 스키마에는 `$id` 가 없고 상대 `$ref` 를 쓴다. `schema_validate.
 
 ## 범위 밖 (아직 하지 않음)
 
-워커(에이전트) 실행, 지정 폴더 배포·테스트·삭제, 웹 대시보드. 범위를 넓히기 전에 먼저 정한다:
-권한 모드, 타임아웃, 작업 폴더 제한(격리가 없으므로 에이전트는 사용자 계정 권한으로 돈다).
-blueprint 시뮬레이터(`runtime.py`)와 모든 경로 분석(`explore.py`)은 구현했다.
+지정 폴더 배포·테스트·삭제, 웹 대시보드. 범위를 넓히기 전에 먼저 정한다.
+blueprint 시뮬레이터(`runtime.py`), 모든 경로 분석(`explore.py`), 에이전트 실행(`agent.py`, `executor.py`)은 구현했다.
+격리가 없으므로 에이전트는 사용자 계정 권한으로 돈다([D29](decisions.md#d29-안전-장치와-그-한계)).
