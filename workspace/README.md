@@ -5,9 +5,10 @@ sglab 으로 개발하는 코드가 생기는 폴더다. 이 README 외의 내�
 - 팩토리 정의(OFS 파일)는 이 폴더에 두지 않는다. 정의는 `templates/` 를 복사해 만든 `factory/` 에 둔다.
 - 결과물을 실행해 확인하는 포트는 TCP 4000 이다.
 
-## 메모 앱 실행하기
+## 결과물 실행하기
 
-`sglab run` 이 만든 Flask + SQLite 메모 앱(`app.py`, `templates/`, `tests/`, `pyproject.toml`)이 이 폴더에 있을 때의 방법이다.
+`sglab run` 이 만든 결과물이 이 폴더에 있을 때의 방법이다. 결과물은 요청마다 달라질 수 있다.
+아래는 **현재 결과물**(Flask + SQLite 웹 앱: `app.py`, `templates/`, `tests/`, `pyproject.toml`) 기준이며, 다른 결과물이 생기면 그에 맞게 고친다.
 명령은 모두 이 폴더(`workspace`)에서 실행한다.
 
 ```powershell
