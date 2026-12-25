@@ -1,0 +1,202 @@
+"""대시보드와 웹 UI 의 HTML. docs/decisions.md D39, D40.
+
+JavaScript 를 쓰지 않는다(서버 렌더링 + `<form>` + 메타 새로고침). 화면에 나오는 모든 값은 에이전트·사용자가 쓴 글일 수 있으므로
+`esc` 로 이스케이프한다. 응답은 CSP(`default-src 'none'`)로도 막는다(server.py).
+"""
+
+from __future__ import annotations
+
+import html
+
+STYLE = """
+:root{color-scheme:light dark;--bg:#f6f7f9;--fg:#1c2330;--mut:#667085;--card:#fff;--line:#e3e6eb;--acc:#2f5fd0;--ok:#1a7f4b;--bad:#b42318;--warn:#b54708}
+@media(prefers-color-scheme:dark){:root{--bg:#10141b;--fg:#e6e9ef;--mut:#98a2b3;--card:#181e28;--line:#2a3342;--acc:#7da2ff;--ok:#4cc38a;--bad:#ff8a7a;--warn:#f0a35e}}
+*{box-sizing:border-box}body{margin:0;font:14px/1.5 system-ui,"Malgun Gothic",sans-serif;background:var(--bg);color:var(--fg)}
+header{padding:14px 24px;border-bottom:1px solid var(--line);background:var(--card);display:flex;gap:16px;align-items:center;flex-wrap:wrap}
+header h1{font-size:18px;margin:0}header a{color:var(--acc);text-decoration:none}main{padding:20px 24px;max-width:1200px;margin:0 auto}
+h2{font-size:15px;margin:26px 0 10px}.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px 14px}.card b{display:block;font-size:22px}.card span{color:var(--mut);font-size:12px}
+table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:8px;overflow:hidden}
+th,td{padding:7px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}th{font-size:12px;color:var(--mut);background:var(--bg)}
+tr:last-child td{border-bottom:0}.mut{color:var(--mut)}.num{text-align:right;white-space:nowrap}.path{font-size:12px;color:var(--mut)}
+.badge{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;border:1px solid var(--line)}
+.completed{color:var(--ok);border-color:var(--ok)}.running{color:var(--acc);border-color:var(--acc)}.gate-pending{color:var(--warn);border-color:var(--warn)}
+.incomplete,.agent-error,.agent-timeout,.step-limit,.invalid-choice,.resume-mismatch,.agent-not-found{color:var(--bad);border-color:var(--bad)}
+.bar{height:6px;background:var(--acc);border-radius:3px;min-width:1px}.panel{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:14px;margin-bottom:12px}
+textarea,input[type=text]{width:100%;padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg);font:inherit}
+button{padding:7px 14px;border:0;border-radius:6px;background:var(--acc);color:#fff;font:inherit;cursor:pointer}button.sec{background:transparent;color:var(--acc);border:1px solid var(--acc)}
+.flash{padding:9px 12px;border-radius:6px;background:var(--card);border:1px solid var(--warn);margin-bottom:14px}.warn{color:var(--warn);font-size:12px}
+pre{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:10px;overflow:auto;max-height:340px;white-space:pre-wrap;word-break:break-word;font-size:12px}
+details summary{cursor:pointer;color:var(--acc)}a{color:var(--acc)}.row{display:flex;gap:8px;align-items:center}.row input{flex:1}
+"""
+
+
+def esc(value: object) -> str:
+    return html.escape("" if value is None else str(value), quote=True)
+
+
+def money(value: object) -> str:
+    try:
+        return f"${float(value):.4f}"
+    except (TypeError, ValueError):
+        return "-"
+
+
+def badge(status: str, running: bool = False) -> str:
+    label = "running" if running else status
+    return f'<span class="badge {esc(label)}">{esc(label)}</span>'
+
+
+def page(title: str, body: str, *, refresh: int | None = None) -> str:
+    meta = f'<meta http-equiv="refresh" content="{int(refresh)}">' if refresh else ""
+    return (
+        f'<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+        f"{meta}<title>{esc(title)}</title><style>{STYLE}</style></head><body>{body}</body></html>"
+    )
+
+
+def _header(control: bool) -> str:
+    mode = "실행 제어 켜짐" if control else "읽기 전용"
+    return (f'<header><h1><a href="/">sglab 팩토리</a></h1><span class="mut">로컬 전용 · {esc(mode)}</span>'
+            '<span style="flex:1"></span><a href="/api/runs">API</a></header>')
+
+
+def _flash(msg: str | None) -> str:
+    return f'<div class="flash">{esc(msg)}</div>' if msg else ""
+
+
+def _stats(runs: list[dict], releases: list[dict]) -> str:
+    done = [r for r in runs if r["status"] == "completed"]
+    total = sum(float(r.get("cost") or 0) for r in runs)
+    avg = sum(float(r.get("cost") or 0) for r in done) / len(done) if done else 0
+    looped = sum(1 for r in done if r.get("loops"))
+    cards = [
+        (len(runs), "실행"), (len(done), "완료"), (len(runs) - len(done), "중단·진행·대기"),
+        (money(total), "누적 비용"), (money(avg) if done else "-", "완료 평균 비용"),
+        (f"{looped}/{len(done)}" if done else "-", "되돌림이 있던 완료"), (len(releases), "릴리즈"),
+    ]
+    return '<div class="cards">' + "".join(f'<div class="card"><b>{esc(v)}</b><span>{esc(k)}</span></div>' for v, k in cards) + "</div>"
+
+
+def _new_request_form(token: str, workdir: str) -> str:
+    return (
+        '<h2>새 요청</h2><div class="panel"><form method="post" action="/ui/run">'
+        f'<input type="hidden" name="token" value="{esc(token)}">'
+        '<textarea name="request" rows="3" maxlength="4000" required placeholder="예: 메모 목록 화면 맨 위에 전체 메모 개수를 표시해줘"></textarea>'
+        '<p class="warn">에이전트가 <b>사용자 계정 권한</b>으로 작업 폴더에서 실행되며 비용이 듭니다(격리 없음). '
+        f"작업 폴더: {esc(workdir)}</p>"
+        '<button type="submit">실행 시작</button></form></div>'
+    )
+
+
+def _gate_form(token: str, run_id: str, gate: dict) -> str:
+    return (
+        '<div class="panel">'
+        f'<b>{esc(gate.get("gate"))}</b> <span class="mut">(stage {esc(gate.get("stage"))}, 실행 <a href="/runs/{esc(run_id)}">{esc(run_id)}</a>)</span>'
+        f'<p>{esc(gate.get("prompt"))}</p><p class="mut">기대하는 응답: {esc(gate.get("outputs"))}</p>'
+        f'<form method="post" action="/ui/runs/{esc(run_id)}/gate" class="row"><input type="hidden" name="token" value="{esc(token)}">'
+        '<input type="text" name="answer" value="approved" maxlength="2000" required><button type="submit">응답 보내기</button></form></div>'
+    )
+
+
+def _gates_section(gates: list[dict], control: bool, token: str) -> str:
+    if not gates:
+        return ""
+    if not control:
+        items = "".join(f'<li><a href="/runs/{esc(g["runId"])}">{esc(g["runId"])}</a> · {esc(g["gate"])} (stage {esc(g["stage"])})</li>' for g in gates)
+        return f"<h2>응답을 기다리는 게이트</h2><div class=\"panel\"><ul>{items}</ul><p class=\"mut\">읽기 전용 모드입니다. 터미널에서 이어하세요.</p></div>"
+    return "<h2>응답을 기다리는 게이트</h2>" + "".join(_gate_form(token, g["runId"], g) for g in gates)
+
+
+def _runs_table(runs: list[dict]) -> str:
+    if not runs:
+        return '<p class="mut">아직 실행 기록이 없습니다.</p>'
+    top = max((float(r.get("cost") or 0) for r in runs), default=0) or 1
+    rows = []
+    for r in runs:
+        width = max(1, round(float(r.get("cost") or 0) / top * 100))
+        extra = " · ".join(x for x in (r.get("release"), r.get("tag")) if x)
+        rows.append(
+            f'<tr><td><a href="/runs/{esc(r["id"])}">{esc(r["id"])}</a><div class="path">{esc(r["request"][:60])}</div></td>'
+            f'<td>{badge(r["status"], r.get("running", False))}</td>'
+            f'<td class="num">{money(r.get("cost"))}<div class="bar" style="width:{width}%"></div></td>'
+            f'<td class="num">{esc(r.get("calls"))}</td><td class="num">{esc(r.get("loops"))}</td>'
+            f'<td class="path">{esc(" → ".join(r.get("path") or []))}<div>{esc(extra)}</div></td></tr>'
+        )
+    return ('<table><tr><th>실행</th><th>상태</th><th class="num">비용</th><th class="num">호출</th><th class="num">되돌림</th><th>경로 · 산출물</th></tr>'
+            + "".join(rows) + "</table>")
+
+
+def _releases_table(releases: list[dict]) -> str:
+    if not releases:
+        return '<p class="mut">릴리즈가 없습니다.</p>'
+    rows = "".join(
+        f'<tr><td>{esc(r["version"])}</td><td><a href="/runs/{esc(r["runId"])}">{esc(r["runId"])}</a></td>'
+        f'<td class="path">{esc(str(r.get("commit") or "")[:8])}</td><td class="path">{esc(r.get("archive"))}</td></tr>' for r in releases
+    )
+    return f"<table><tr><th>버전</th><th>실행</th><th>커밋</th><th>아카이브</th></tr>{rows}</table>"
+
+
+def dashboard(runs: list[dict], gates: list[dict], releases: list[dict], *, control: bool, token: str, workdir: str = "", msg: str | None = None) -> str:
+    busy = any(r.get("running") for r in runs)
+    body = (
+        _header(control) + "<main>" + _flash(msg) + _stats(runs, releases)
+        + (_new_request_form(token, workdir) if control else '<p class="mut">읽기 전용입니다. 웹에서 실행하려면 <code>sglab serve --control</code> 로 시작하세요.</p>')
+        + _gates_section(gates, control, token) + "<h2>실행</h2>" + _runs_table(runs) + "<h2>릴리즈</h2>" + _releases_table(releases) + "</main>"
+    )
+    return page("sglab 대시보드", body, refresh=4 if busy else None)
+
+
+def _steps_table(steps: list[dict]) -> str:
+    if not steps:
+        return '<p class="mut">기록된 단계가 없습니다.</p>'
+    rows = []
+    for i, s in enumerate(steps, 1):
+        run = s.get("run") or {}
+        gates = "".join(f"<div>게이트 {esc(k)}: {esc(v)}</div>" for k, v in (s.get("gates") or {}).items())
+        tool = f' <span class="mut">[{esc(run.get("tool"))}]</span>' if run.get("tool") else ""
+        summary = f"<details><summary>요약</summary><pre>{esc(run.get('summary'))}</pre></details>" if run.get("summary") else ""
+        rows.append(
+            f'<tr><td class="num">{i}</td><td>{esc(s.get("stage"))}{tool}<div class="path">{esc(s.get("worker"))}</div></td>'
+            f'<td>{esc(s.get("chosen") or "-")}</td><td class="num">{money(run.get("costUsd")) if run else "-"}</td><td>{gates}{summary}</td></tr>'
+        )
+    return '<table><tr><th class="num">#</th><th>단계</th><th>다음</th><th class="num">비용</th><th>게이트 · 요약</th></tr>' + "".join(rows) + "</table>"
+
+
+def run_page(detail: dict, *, control: bool, token: str, msg: str | None = None) -> str:
+    r, meta = detail["run"], detail.get("meta") or {}
+    running = bool(detail.get("running"))
+    status = r["status"]
+    parts = [_header(control), "<main>", _flash(msg),
+             f'<p><a href="/">← 목록</a></p><h2 style="margin-top:0">{esc(r["id"])} {badge(status, running)}</h2>',
+             f'<div class="panel"><b>요청</b><p>{esc(r["request"])}</p>'
+             f'<p class="mut">비용 {money(r["cost"])} · 호출 {esc(r["calls"])} · 되돌림 {esc(r["loops"])} · 모델 {esc(r.get("model") or "기본")} · 시작 {esc(r.get("startedAt"))}'
+             f'<br>작업 폴더 {esc(meta.get("workdir"))}</p></div>']
+    if r.get("path"):
+        parts.append(f'<p class="path">경로: {esc(" → ".join(r["path"]))}</p>')
+    if r.get("tag") or r.get("release"):
+        arch = next((s["run"]["data"].get("archive") for s in detail.get("steps", []) if (s.get("run") or {}).get("data", {}) and isinstance(s["run"]["data"], dict) and s["run"]["data"].get("archive")), None)
+        parts.append(f'<div class="panel"><b>산출물</b><p>태그 {esc(r.get("tag"))} · 커밋 {esc(str(r.get("commit") or "")[:8])}'
+                     + (f' · 릴리즈 <b>{esc(r["release"])}</b>' if r.get("release") else "") + (f'<br><span class="path">{esc(arch)}</span>' if arch else "") + "</p></div>")
+    gate = detail.get("pendingGate")
+    if status == "gate-pending" and gate and not running:
+        parts.append("<h2>응답을 기다리는 게이트</h2>" + (_gate_form(token, r["id"], gate) if control
+                                                      else f'<div class="panel">{esc(gate.get("gate"))}: {esc(gate.get("prompt"))}<p class="mut">읽기 전용 모드입니다.</p></div>'))
+    elif control and not running and status not in ("completed", "gate-pending"):
+        parts.append(f'<form method="post" action="/ui/runs/{esc(r["id"])}/resume"><input type="hidden" name="token" value="{esc(token)}">'
+                     '<button type="submit" class="sec">이어하기(기록된 결과는 다시 실행하지 않는다)</button></form>')
+    parts += ["<h2>단계</h2>", _steps_table(detail.get("steps") or [])]
+    if detail.get("progress"):
+        parts += ["<h2>진행 출력</h2>", f'<pre>{esc(chr(10).join(detail["progress"]))}</pre>']
+    parts.append("</main>")
+    return page(f"{r['id']} · sglab", "".join(parts), refresh=3 if running else None)
+
+
+def startup_failure_page(run_id: str, progress: list[str], *, control: bool) -> str:
+    body = (_header(control) + f'<main><p><a href="/">← 목록</a></p><h2>{esc(run_id)} {badge("incomplete")}</h2>'
+            '<p>기록이 만들어지기 전에 끝났거나 시작 중입니다.</p>' + (f"<pre>{esc(chr(10).join(progress))}</pre>" if progress else "") + "</main>")
+    return page(f"{run_id} · sglab", body, refresh=3)
+
+
+def not_found_page(control: bool) -> str:
+    return page("없음 · sglab", _header(control) + '<main><h2>없는 페이지입니다</h2><p><a href="/">← 목록</a></p></main>')

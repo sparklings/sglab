@@ -116,6 +116,7 @@ class AgentExecutor:
         self._events = list(replay.events) if replay else []  # 아직 재생하지 않은 이전 기록
         self._seq = replay.last_seq if replay else 0  # 기록 파일 번호(호출·게이트 응답마다 1씩)
         self.replayed = 0
+        self.pending_gate: dict | None = None  # gate-pending 으로 멈췄을 때 기다리는 게이트(웹 UI 가 응답 폼을 만든다)
         self.replayed_cost = 0.0
         self._was_replay = False
 
@@ -232,6 +233,7 @@ class AgentExecutor:
             if answer.strip():
                 self._log(ctx, "gate", {"gate": name, "answer": answer.strip(), "source": "human"})
                 return answer.strip()
+        self.pending_gate = {"gate": name, "stage": ctx.name, "prompt": str(gate.get("prompt", "")), "outputs": str(gate.get("outputs", ""))}
         raise ExecutionStop("gate-pending", f"게이트 '{name}'(stage '{ctx.name}')에 응답이 없어 멈췄습니다.")
 
     def decide(self, ctx: StageContext) -> str:

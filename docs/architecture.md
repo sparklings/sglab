@@ -39,7 +39,7 @@ sglab simulate / explore <루트>
 
 세 가지 모두 **검증을 통과한 팩토리만** 다룬다. `simulate`·`explore` 는 에이전트를 실행하지 않고, `extends`(공유 blueprint)는 내려받지 않으므로 `unsupported` 로 멈춘다.
 실행 의미(전이 선택, 게이트, 상한, 중첩 scope, 정책, 탐색)는 [decisions.md](decisions.md) 의 D19~D25 다.
-`sglab run` 은 `runtime.simulate` 에 `Executor`(`executor.AgentExecutor`)를 꽂아 쓴다. 시나리오 대신 에이전트가 분기를 고르고 사람이 게이트에 응답하며, `agent.call_agent` 가 `claude -p` 를 한 번 실행한다. 규칙은 D26~D38 이다.
+`sglab run` 은 `runtime.simulate` 에 `Executor`(`executor.AgentExecutor`)를 꽂아 쓴다. 시나리오 대신 에이전트가 분기를 고르고 사람이 게이트에 응답하며, `agent.call_agent` 가 `claude -p` 를 한 번 실행한다. 규칙은 D26~D40 이다.
 
 ## 모듈별 책임
 
@@ -59,7 +59,9 @@ sglab simulate / explore <루트>
 | `verify.py` | verify stage: pytest + 점검 도구를 돌려 통과 여부를 정함 | 서버 기동 |
 | `release.py` | release stage: CHANGELOG 커밋, `v0.N` 태그, zip 아카이브 | 배포 |
 | `probe_deliverable.py` | 결과물(Flask 앱)을 서버 없이 시험하는 스크립트. 결과물의 가상환경에서 실행한다(sglab 이 import 하지 않음) | |
-| `server.py` | `serve`: 실행 기록을 읽는 로컬 전용 읽기 API(`route`, `make_server`) | 쓰기, 외부 노출 |
+| `server.py` | `serve`: 로컬 전용 HTTP(읽기 API, 대시보드·실행 화면, `--control` 일 때 POST). Host·Origin·토큰·본문 크기 검사 | 외부 노출, 인증 |
+| `ui.py` | 대시보드·실행 화면 HTML(JS 없음, 모든 값 이스케이프) | 요청 처리 |
+| `jobs.py` | 웹 UI 의 실행 관리: `run` 하위 프로세스 시작·게이트 응답(이어하기)·한 번에 하나 | 권한·작업 폴더 변경 |
 | `runs.py` | `sglab runs`: 실행 기록 폴더를 읽어 실행별 상태·비용·경로·루프·검토 결과를 요약(읽기 전용) | 기록 쓰기, 실행 |
 | `executor.py` | `AgentExecutor`: 프롬프트·스키마 구성, 게이트 응답(사전 지정 포함), decide 호출, 호출·게이트 응답 기록과 이어하기용 재생(`load_replay`), 작업 폴더 검사 | 프로세스 실행(agent.py), 순회(runtime.py) |
 | `diagnostics.py` | `Diagnostic`(심각도, 코드, 메시지, 파일, 위치, SPEC 절)과 `OfsParseError` | |
@@ -115,6 +117,8 @@ OFS 스키마에는 `$id` 가 없고 상대 `$ref` 를 쓴다. `schema_validate.
 | `tests/test_explore.py` | 탐색 모드(경로 열거, 순환, 막다른 stage, 중첩 scope, `explore` CLI) |
 | `tests/test_deliverable.py` | 산출물 git 저장소화(실제 git) |
 | `tests/test_verify_release.py` | verify·release 와 결정적 stage(재생 포함) |
+| `tests/test_jobs.py` | 실행 관리(가짜 launcher, 실제 하위 프로세스 + 가짜 claude) |
+| `tests/test_web.py` | 대시보드·웹 UI·POST 보안·JSON 제어 |
 | `tests/test_server.py` | 읽기 API(경로, 보안, HTTP) |
 | `tests/test_runs.py` | 실행 기록 요약(`runs`, 중단된 기록, 이어하기 비용) |
 | `tests/test_runtime.py` | 미니 런타임(시나리오, 전이·게이트·상한, 중첩 scope, `simulate` CLI) |

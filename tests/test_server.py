@@ -89,10 +89,11 @@ class TestHttp:
             with urllib.request.urlopen(base + "/api/runs") as r:
                 assert r.status == 200 and r.headers["Content-Type"].startswith("application/json")
                 assert len(json.loads(r.read())) == 3
-            req = urllib.request.Request(base + "/api/runs", method="POST", data=b"{}")
-            with pytest.raises(urllib.error.HTTPError) as err:
-                urllib.request.urlopen(req)
-            assert err.value.code == 405
+            for method, expected in (("POST", 403), ("PUT", 405), ("DELETE", 405)):  # 실행 제어를 켜지 않으면 POST 도 거절(D40)
+                req = urllib.request.Request(base + "/api/runs", method=method, data=b"{}")
+                with pytest.raises(urllib.error.HTTPError) as err:
+                    urllib.request.urlopen(req)
+                assert err.value.code == expected
         finally:
             server.shutdown()
             server.server_close()

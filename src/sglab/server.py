@@ -1,7 +1,8 @@
-"""`sglab serve`: 실행 기록을 읽어 보여 주는 로컬 전용 읽기 API. docs/decisions.md D38.
+"""`sglab serve`: 실행 기록을 보여 주는 로컬 전용 서버(읽기 API, 대시보드, 웹 UI). docs/decisions.md D38~D40.
 
-GET 만 받고(쓰기 없음), 루프백 주소에만 묶으며, Host 헤더가 로컬이 아니면 거절한다(DNS 리바인딩 방어).
-인증이 없으므로 외부에 열지 않는다. 표준 라이브러리 `http.server` 만 쓴다.
+루프백 주소에만 묶고 Host 헤더가 로컬이 아니면 거절한다(DNS 리바인딩 방어). 인증이 없으므로 외부에 열지 않는다.
+기본은 읽기 전용(GET 만)이다. `jobs`(JobManager)를 주면 실행 제어(POST)가 켜지며, 이때는 시작 때 만든 무작위 토큰,
+같은 출처(Origin) 검사, 본문 크기 제한을 모두 통과해야 한다. 표준 라이브러리 `http.server` 만 쓴다.
 
   GET /api/health
   GET /api/runs[?limit=N]            실행 목록(최신 먼저)
@@ -9,17 +10,28 @@ GET 만 받고(쓰기 없음), 루프백 주소에만 묶으며, Host 헤더가 
   GET /api/runs/<id>/logs/<파일>      호출·게이트 기록 하나
   GET /api/gates                     응답을 기다리며 멈춘 게이트
   GET /api/releases                  릴리즈 목록
+  GET /api/runs/<id>/progress[?lines=N]  진행 출력의 끝부분
+  GET /                              대시보드(HTML),  GET /runs/<id>  실행 상세(HTML)
+  POST /api/runs {"request"}, /api/runs/<id>/gate {"answer"}, /api/runs/<id>/resume   (실행 제어, 토큰 필요)
+  POST /ui/run, /ui/runs/<id>/gate, /ui/runs/<id>/resume                              (HTML 폼, 토큰 필요)
 """
 
 from __future__ import annotations
 
+import hmac
 import json
 import re
+import secrets
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import unquote, urlsplit, parse_qs
+from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
+from . import ui
+from .jobs import JobBusy, JobError, JobManager
 from .runs import _log_files, _read_json, list_runs, summarize_run
+
+MAX_BODY = 65536
+CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
 
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 _ID = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -44,19 +56,50 @@ def _releases(log_dir: Path) -> list[dict]:
     return out
 
 
-def _gates(log_dir: Path) -> list[dict]:
+def _gates(log_dir: Path, jobs: JobManager | None = None) -> list[dict]:
+    """응답을 기다리며 멈춘 게이트. run.json 의 `pendingGate` 를 쓰고, 없는 옛 기록은 멈춤 메시지에서 뽑는다. 진행 중인 실행은 뺀다."""
     out = []
+    running = jobs.running_ids() if jobs else set()
     for r in list_runs(log_dir):
-        if r.status != "gate-pending":
+        if r.status != "gate-pending" or r.id in running:
             continue
-        m = _GATE_MSG.search(str(_read_json(Path(r.log_dir) / "run.json").get("message", "")))
-        if m:
-            out.append({"runId": r.id, "gate": m.group(1), "stage": m.group(2),
-                        "resume": f"sglab run <팩토리> --resume {r.id} --gate-answer {m.group(1)}=<응답>"})
+        result = _read_json(Path(r.log_dir) / "run.json")
+        pending = result.get("pendingGate") if isinstance(result.get("pendingGate"), dict) else None
+        m = _GATE_MSG.search(str(result.get("message", "")))
+        gate, stage = (pending["gate"], pending["stage"]) if pending else ((m.group(1), m.group(2)) if m else (None, None))
+        if gate:
+            item = {"runId": r.id, "gate": gate, "stage": stage, "resume": f"sglab run <팩토리> --resume {r.id} --gate-answer {gate}=<응답>"}
+            if pending:
+                item |= {"prompt": pending.get("prompt", ""), "outputs": pending.get("outputs", "")}
+            out.append(item)
     return out
 
 
-def route(log_dir: Path, target: str) -> tuple[int, object]:
+def _progress(run_dir: Path, lines: int = 40) -> list[str]:
+    try:
+        text = (run_dir / "progress.log").read_bytes().decode("utf-8", errors="replace")
+    except OSError:
+        return []
+    return text.splitlines()[-lines:]
+
+
+def _listing(log_dir: Path, jobs: JobManager | None, limit: int | None = None) -> list[dict]:
+    running = jobs.running_ids() if jobs else set()
+    return [{**r.to_dict(), "running": r.id in running} for r in list_runs(log_dir, limit)]
+
+
+def _detail(log_dir: Path, run_id: str, jobs: JobManager | None) -> dict | None:
+    d = _run_dir(log_dir, run_id)
+    if d is None:
+        return None
+    result = _read_json(d / "run.json")
+    steps = result.get("steps") if isinstance(result.get("steps"), list) else []
+    return {"run": summarize_run(d).to_dict(), "meta": _read_json(d / "meta.json"), "steps": steps,
+            "logs": [p.name for _, _, _, p in _log_files(d)], "running": bool(jobs and jobs.is_running(run_id)),
+            "pendingGate": result.get("pendingGate") if isinstance(result.get("pendingGate"), dict) else None, "progress": _progress(d)}
+
+
+def route(log_dir: Path, target: str, jobs: JobManager | None = None) -> tuple[int, object]:
     """요청 경로(쿼리 포함)를 (상태 코드, JSON 값)으로 바꾼다. HTTP 와 무관해 그대로 시험할 수 있다."""
     parts = urlsplit(target)
     segs = [unquote(s) for s in parts.path.strip("/").split("/")]
@@ -73,9 +116,9 @@ def route(log_dir: Path, target: str) -> tuple[int, object]:
             return 400, {"error": "limit 은 정수여야 합니다"}
         if limit is not None and limit < 1:
             return 400, {"error": "limit 은 1 이상이어야 합니다"}
-        return 200, [r.to_dict() for r in list_runs(log_dir, limit)]
+        return 200, _listing(log_dir, jobs, limit)
     if rest == ["gates"]:
-        return 200, _gates(log_dir)
+        return 200, _gates(log_dir, jobs)
     if rest == ["releases"]:
         return 200, _releases(log_dir)
     if len(rest) >= 2 and rest[0] == "runs":
@@ -83,41 +126,162 @@ def route(log_dir: Path, target: str) -> tuple[int, object]:
         if d is None:
             return 404, {"error": "그런 실행 기록이 없습니다"}
         if len(rest) == 2:
-            result = _read_json(d / "run.json")
-            steps = result.get("steps") if isinstance(result.get("steps"), list) else []
-            return 200, {"run": summarize_run(d).to_dict(), "meta": _read_json(d / "meta.json"), "steps": steps,
-                         "logs": [p.name for _, _, _, p in _log_files(d)]}
+            return 200, _detail(log_dir, rest[1], jobs)
+        if len(rest) == 3 and rest[2] == "progress":
+            try:
+                n = min(500, max(1, int(query["lines"][0]))) if "lines" in query else 40
+            except ValueError:
+                return 400, {"error": "lines 는 정수여야 합니다"}
+            return 200, {"lines": _progress(d, n)}
         if len(rest) == 4 and rest[2] == "logs" and _LOG.match(rest[3]) and (d / rest[3]).is_file():
             return 200, _read_json(d / rest[3])
     return 404, {"error": "없는 경로입니다"}
 
 
-def make_server(log_dir: Path, host: str = "127.0.0.1", port: int = 8765) -> ThreadingHTTPServer:
+def _redirect_target(run_id: str | None, msg: str | None) -> str:
+    base = f"/runs/{run_id}" if run_id else "/"
+    return base + (f"?{urlencode({'msg': msg})}" if msg else "")
+
+
+def make_server(log_dir: Path, host: str = "127.0.0.1", port: int = 8765, *, jobs: JobManager | None = None,
+                token: str | None = None) -> ThreadingHTTPServer:
     if host not in LOOPBACK:
         raise ValueError(f"루프백 주소({', '.join(LOOPBACK)})에만 열 수 있습니다: {host}")
+    secret = token or secrets.token_urlsafe(24)
+    control = jobs is not None
 
     class Handler(BaseHTTPRequestHandler):
-        def _send(self, code: int, body: object) -> None:
-            data = json.dumps(body, ensure_ascii=False).encode("utf-8")
-            self.send_response(code)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(data)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(data)
+        server_version = "sglab"
 
+        def _send(self, code: int, body: bytes, ctype: str, extra: dict[str, str] | None = None) -> None:
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Security-Policy", CSP)
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            for k, v in (extra or {}).items():
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _json(self, code: int, body: object) -> None:
+            self._send(code, json.dumps(body, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+
+        def _html(self, code: int, text: str) -> None:
+            self._send(code, text.encode("utf-8"), "text/html; charset=utf-8")
+
+        def _local_host(self) -> bool:
+            return self.headers.get("Host", "").rsplit(":", 1)[0].strip("[]") in LOOPBACK
+
+        # ---- GET ----
         def do_GET(self) -> None:  # noqa: N802 - http.server 규약
-            if self.headers.get("Host", "").rsplit(":", 1)[0].strip("[]") not in LOOPBACK:
-                return self._send(403, {"error": "로컬 주소로만 접근할 수 있습니다"})
-            code, body = route(log_dir, self.path)
-            self._send(code, body)
+            if not self._local_host():
+                return self._json(403, {"error": "로컬 주소로만 접근할 수 있습니다"})
+            parts = urlsplit(self.path)
+            if parts.path.startswith("/api"):
+                code, body = route(log_dir, self.path, jobs)
+                return self._json(code, body)
+            msg = (parse_qs(parts.query).get("msg") or [None])[0]
+            msg = msg[:300] if msg else None
+            segs = [unquote(s) for s in parts.path.strip("/").split("/")]
+            workdir = str(jobs.config.workdir) if jobs else ""
+            if parts.path == "/":
+                runs = _listing(log_dir, jobs)
+                return self._html(200, ui.dashboard(runs, _gates(log_dir, jobs), _releases(log_dir), control=control, token=secret if control else "",
+                                                    workdir=workdir, msg=msg))
+            if len(segs) == 2 and segs[0] == "runs":
+                detail = _detail(log_dir, segs[1], jobs)
+                if detail is not None:
+                    return self._html(200, ui.run_page(detail, control=control, token=secret if control else "", msg=msg))
+                d = log_dir / segs[1]
+                if _ID.match(segs[1]) and segs[1] not in (".", "..") and d.is_dir() and not (d / "meta.json").exists():
+                    return self._html(200, ui.startup_failure_page(segs[1], _progress(d), control=control))
+            return self._html(404, ui.not_found_page(control))
+
+        # ---- POST ----
+        def _drain(self) -> None:
+            """거절할 요청의 본문을 일부 비워, 보내던 쪽이 연결 오류 대신 응답(403 등)을 받게 한다."""
+            try:
+                n = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                n = 0
+            if n > 0:
+                self.rfile.read(min(n, 1_000_000))
+            self.close_connection = True
+
+        def do_POST(self) -> None:  # noqa: N802
+            if not self._local_host():
+                self._drain()
+                return self._json(403, {"error": "로컬 주소로만 접근할 수 있습니다"})
+            if jobs is None:
+                self._drain()
+                return self._json(403, {"error": "실행 제어가 꺼져 있습니다(sglab serve --control 로 시작하세요)"})
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                length = -1
+            if length < 0 or length > MAX_BODY:
+                if length > 0:
+                    self.rfile.read(min(length, 1_000_000))  # 보내던 쪽이 연결 오류를 보지 않게 일부를 비우고 닫는다
+                self.close_connection = True
+                return self._json(413, {"error": f"본문이 너무 큽니다({MAX_BODY}바이트 이하)"})
+            origin = self.headers.get("Origin")
+            if origin and urlsplit(origin).netloc != self.headers.get("Host", ""):
+                return self._json(403, {"error": "다른 출처의 요청입니다"})
+            try:
+                raw = self.rfile.read(length).decode("utf-8") if length else ""
+            except UnicodeDecodeError:  # 깨진 글자를 조용히 바꾸지 않고 거절한다(에이전트 요청이 망가지는 것을 막는다)
+                return self._json(400, {"error": "본문은 UTF-8 이어야 합니다"})
+            is_json = self.headers.get("Content-Type", "").startswith("application/json")
+            if is_json:
+                try:
+                    data = json.loads(raw or "{}")
+                except ValueError:
+                    data = None
+                if not isinstance(data, dict):
+                    return self._json(400, {"error": "JSON 객체가 필요합니다"})
+            else:
+                data = {k: v[0] for k, v in parse_qs(raw, keep_blank_values=True).items()}
+            given = self.headers.get("X-Sglab-Token") or str(data.get("token") or "")
+            if not hmac.compare_digest(given.encode("utf-8"), secret.encode("utf-8")):
+                return self._json(403, {"error": "토큰이 없거나 틀립니다"})
+            segs = [unquote(s) for s in urlsplit(self.path).path.strip("/").split("/")]
+            self._dispatch(segs, data)
+
+        def _dispatch(self, segs: list[str], data: dict) -> None:
+            assert jobs is not None
+            run_id: str | None = None
+            try:
+                if segs == ["api", "runs"] or segs == ["ui", "run"]:
+                    run_id = jobs.start(str(data.get("request", "")))
+                    return self._json(201, {"id": run_id}) if segs[0] == "api" else self._see_other(_redirect_target(run_id, None))
+                if len(segs) == 4 and segs[0] in ("api", "ui") and segs[1] in ("runs",) and segs[3] in ("gate", "resume"):
+                    run_id = segs[2]
+                    if segs[3] == "gate":
+                        jobs.answer_gate(run_id, str(data.get("answer", "")))
+                    else:
+                        jobs.resume(run_id)
+                    return self._json(202, {"id": run_id}) if segs[0] == "api" else self._see_other(_redirect_target(run_id, None))
+            except JobError as err:
+                if segs[0] == "api":
+                    return self._json(409 if isinstance(err, JobBusy) else 400, {"error": str(err)})
+                exists = run_id is not None and (log_dir / run_id / "meta.json").is_file() and _ID.match(run_id)
+                return self._see_other(_redirect_target(run_id if exists else None, str(err)))
+            self._json(404, {"error": "없는 경로입니다"})
+
+        def _see_other(self, location: str) -> None:
+            self._send(303, b"", "text/plain; charset=utf-8", {"Location": location})
 
         def _not_allowed(self) -> None:
-            self._send(405, {"error": "읽기 전용입니다(GET 만 허용)"})
+            self._json(405, {"error": "지원하지 않는 메서드입니다(GET, POST 만)"})
 
-        do_POST = do_PUT = do_DELETE = do_PATCH = _not_allowed  # noqa: N815
+        do_PUT = do_DELETE = do_PATCH = _not_allowed  # noqa: N815
 
         def log_message(self, format: str, *args: object) -> None:  # noqa: A002 - 표준 출력으로 요청 로그를 흘리지 않는다
             pass
 
-    return ThreadingHTTPServer((host, port), Handler)
+    server = ThreadingHTTPServer((host, port), Handler)
+    server.token = secret  # type: ignore[attr-defined]
+    return server

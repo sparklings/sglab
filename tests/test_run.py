@@ -371,3 +371,46 @@ class TestCli:
         log = stub(SHORT)
         assert main(cli(tmp_path, "--yes", "--max-steps", "1")) == 1
         assert len(log.read_text(encoding="utf-8").splitlines()) == 1
+
+
+class TestRunIdAndPendingGate:
+    """웹 UI 가 실행을 시작·이어하기 위해 필요한 CLI 기능(D40)."""
+
+    def test_run_id_names_the_log_folder(self, tmp_path, stub):
+        stub(SHORT)
+        assert main(cli(tmp_path, "--yes", "--run-id", "web-001")) == 0
+        assert (tmp_path / "runs" / "web-001" / "meta.json").is_file()
+
+    @pytest.mark.parametrize("bad", ["../x", "a b", "", ".hidden", "a/b"])
+    def test_invalid_run_id_is_rejected(self, tmp_path, stub, bad):
+        log = stub(SHORT)
+        assert main(cli(tmp_path, "--yes", "--run-id", bad)) == 2 and not log.exists()
+
+    def test_existing_run_with_meta_is_rejected_but_empty_folder_is_fine(self, tmp_path, stub):
+        stub(SHORT)
+        (tmp_path / "runs" / "pre").mkdir(parents=True)  # 서버가 진행 로그를 담으려고 미리 만든 폴더
+        assert main(cli(tmp_path, "--yes", "--run-id", "pre")) == 0
+        stub(SHORT)
+        assert main(cli(tmp_path, "--yes", "--run-id", "pre")) == 2  # 이미 기록이 있다
+
+    def test_gate_pending_result_names_the_gate_and_its_prompt(self, tmp_path, stub, monkeypatch, capsys):
+        script = {"work:triage": {"structured": {"summary": "스키마 변경", "next": "spec"}},
+                  "work:spec": {"structured": {"summary": "스펙", "openGates": ["schema_signoff"]}}}
+        stub(script)
+
+        def eof(prompt=""):
+            raise EOFError
+
+        monkeypatch.setattr("builtins.input", eof)
+        assert main(cli(tmp_path, "--yes", "--format", "json", "--run-id", "g1")) == 1
+        out = json.loads(capsys.readouterr().out)
+        assert out["status"] == "gate-pending"
+        pg = out["pendingGate"]
+        assert pg["gate"] == "schema_signoff" and pg["stage"] == "spec" and "스펙을 검토" in pg["prompt"] and "approved" in pg["outputs"]
+        saved = json.loads((tmp_path / "runs" / "g1" / "run.json").read_text(encoding="utf-8"))
+        assert saved["pendingGate"] == pg
+
+    def test_completed_run_has_no_pending_gate(self, tmp_path, stub, capsys):
+        stub(SHORT)
+        main(cli(tmp_path, "--yes", "--format", "json"))
+        assert "pendingGate" not in json.loads(capsys.readouterr().out)

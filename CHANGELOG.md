@@ -5,6 +5,8 @@
 ## [Unreleased]
 
 ### Added
+- 대시보드(S4): `serve` 의 `GET /`(통계·실행 표·게이트·릴리즈)와 `GET /runs/<id>`(단계·요약·산출물·진행 출력). JS 없음, 모든 값 이스케이프, CSP. `/api/runs` 에 `running`, `/api/runs/<id>` 에 `pendingGate`·`progress`, `/api/runs/<id>/progress`. 결정 D39.
+- 웹 UI(S5): `serve --control` 로 웹에서 실행 시작·게이트 응답·이어하기(한 번에 하나, 설정 고정, 권한 모드 `acceptEdits` 고정). POST 는 Host·Origin·토큰·본문 크기·UTF-8 검사. `run --run-id`, `run.json` 의 `pendingGate`. 결정 D40.
 - 산출물 저장소화(S1): 작업 폴더를 git 저장소로 다루고 완료한 실행을 커밋·`run/<id>` 태그로 남긴다(`deliverable`, `baseCommit`). `runs` 에 `commit`·`tag`·`release`. 결정 D36.
 - verify·release stage(S2): 운영 팩토리 blueprint 를 `review → verify → release_approval → release → handoff` 로 확장했다. verify(pytest + 점검 도구)·release(CHANGELOG, `v0.N` 태그, zip)는 에이전트 없이 sglab 이 실행하고 이어하기는 재생한다. 릴리즈는 사람이 `release_signoff` 게이트에서 승인한다. 점검 도구는 `src/sglab/probe_deliverable.py` 로 옮겼다. 결정 D37.
 - `sglab serve`(S3): 실행 기록을 읽는 로컬 전용 읽기 API(`/api/runs`, `/api/runs/<id>`, `/api/gates`, `/api/releases`). GET 만, 루프백 전용. 결정 D38.

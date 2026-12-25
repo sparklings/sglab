@@ -12,6 +12,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -20,6 +21,7 @@ from .agent import DEFAULT_TIMEOUT_S, AgentConfig
 from .executor import AgentExecutor, check_workdir, load_replay
 from .explore import DEFAULT_LIMIT, explore
 from .deliverable import GitError, ensure_repo, head, snapshot
+from .jobs import ControlConfig, JobManager
 from .server import LOOPBACK, make_server
 from .runs import format_runs, list_runs, plan_prune, prune
 from .runtime import DEFAULT_MAX_STEPS, POLICIES, Scenario, ScenarioError, load_blueprint, simulate
@@ -206,7 +208,12 @@ def _cmd_run(args: argparse.Namespace) -> int:
         if resume_dir is not None:
             log_dir, replay = resume_dir, load_replay(resume_dir)
         else:
-            log_dir, replay = args.log_dir / datetime.now().strftime("%Y%m%d-%H%M%S"), None
+            run_id = args.run_id if args.run_id is not None else datetime.now().strftime("%Y%m%d-%H%M%S")
+            if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]*", run_id):
+                raise ScenarioError("--run-id 는 영문·숫자·._- 만 쓸 수 있고 . 로 시작할 수 없습니다.")
+            log_dir, replay = args.log_dir / run_id, None
+            if (log_dir / "meta.json").exists():
+                raise ScenarioError(f"이미 기록이 있는 실행 이름입니다: {log_dir}. 이어하려면 --resume 을 쓰세요.")
             log_dir.mkdir(parents=True, exist_ok=True)
             (log_dir / "meta.json").write_text(json.dumps({
                 "root": str(args.root.resolve()), "request": request.strip(), "workdir": str(workdir),
@@ -230,6 +237,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
             payload["deliverable"] = {**snapshot(workdir, log_dir.name, request), "base": base_commit}
         except GitError as err:
             print(f"경고: 산출물 커밋·태그에 실패했습니다({err}).", file=sys.stderr)
+    if trace.status == "gate-pending" and executor.pending_gate:
+        payload["pendingGate"] = executor.pending_gate
     if gate_answers:
         payload["gateAnswers"] = gate_answers  # 사람이 아니라 미리 지정한 응답이 있었음을 결과에 남긴다
     for name, left in executor.unused_gate_answers().items():
@@ -286,12 +295,29 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     if args.host not in LOOPBACK:
         print(f"루프백 주소({', '.join(LOOPBACK)})에만 열 수 있습니다(인증이 없는 읽기 API 입니다): {args.host}", file=sys.stderr)
         return 2
+    jobs = None
+    if args.control:
+        try:
+            load_blueprint(args.factory)  # 검증 오류가 있는 팩토리로는 실행을 열지 않는다
+            workdir = check_workdir(args.workdir, args.factory)
+            if args.max_steps < 1 or (args.stage_timeout is not None and args.stage_timeout < 1):
+                raise ScenarioError("--max-steps 와 --stage-timeout 은 1 이상의 정수여야 합니다.")
+        except (ScenarioError, FileNotFoundError, OSError) as err:
+            print(f"실행 제어를 켤 수 없습니다: {err}", file=sys.stderr)
+            return 2
+        jobs = JobManager(ControlConfig(factory=args.factory.resolve(), workdir=workdir, log_dir=args.log_dir.resolve(), model=args.model,
+                                        stage_timeout=args.stage_timeout, max_steps=args.max_steps))
     try:
-        server = make_server(args.log_dir, args.host, args.port)
+        server = make_server(args.log_dir, args.host, args.port, jobs=jobs)
     except OSError as err:
         print(f"서버를 열지 못했습니다: {err}", file=sys.stderr)
         return 2
-    print(f"읽기 전용 상태 API: http://{args.host}:{server.server_address[1]}/api/runs  (기록 {args.log_dir.resolve()}, 끝내려면 Ctrl+C)")
+    url = f"http://{args.host}:{server.server_address[1]}/"
+    if jobs:
+        print(f"대시보드·웹 UI(실행 제어 켜짐): {url}\n  에이전트가 사용자 계정 권한으로 '{jobs.config.workdir}' 에서 실행됩니다(격리 없음, 비용 발생). 한 번에 하나만 실행합니다.")
+    else:
+        print(f"대시보드·읽기 전용 API: {url}  (기록 {args.log_dir.resolve()})")
+    print("끝내려면 Ctrl+C")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -338,6 +364,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="게이트 응답을 미리 지정한다(반복 가능, 같은 게이트는 방문 순서대로 소비, 없으면 사람에게 묻는다)")
     r.add_argument("--resume", metavar="기록폴더|latest",
                    help="중단된 실행을 이어한다. 기록된 결과는 다시 실행하지 않는다(요청·작업 폴더·모델은 처음 값, --max-steps 는 새로 지정)")
+    r.add_argument("--run-id", metavar="이름", help="기록 폴더 이름을 정한다(영문·숫자·._-, 이미 기록이 있으면 거부). 웹 UI 가 실행을 시작할 때 쓴다")
     r.add_argument("--yes", action="store_true", help="실행 전 확인 질문을 건너뛴다")
     r.set_defaults(func=_cmd_run)
     u = sub.add_parser("runs", help="실행 기록(.sglab-run)을 요약해 보여 준다(경로·비용·루프·검토 결과·상태)")
@@ -353,6 +380,12 @@ def build_parser() -> argparse.ArgumentParser:
     sv.add_argument("--log-dir", type=Path, default=Path(".sglab-run"), help="실행 기록 폴더(기본 .sglab-run)")
     sv.add_argument("--host", default="127.0.0.1", help="묶을 주소(루프백만 허용, 기본 127.0.0.1)")
     sv.add_argument("--port", type=int, default=8765, help="포트(기본 8765)")
+    sv.add_argument("--control", action="store_true", help="웹에서 실행 시작·게이트 응답·이어하기를 허용한다(기본은 읽기 전용). 비용이 들고 격리가 없다")
+    sv.add_argument("--factory", type=Path, default=Path("factory"), help="--control 때 실행할 팩토리 루트(기본 factory)")
+    sv.add_argument("--workdir", type=Path, default=Path("workspace"), help="--control 때 에이전트의 작업 폴더(기본 workspace). 웹에서는 바꿀 수 없다")
+    sv.add_argument("--model", help="--control 때 에이전트 모델(기본은 CLI 기본값)")
+    sv.add_argument("--stage-timeout", type=int, help=f"--control 때 stage 한 번의 제한 시간(초, 기본 {DEFAULT_TIMEOUT_S})")
+    sv.add_argument("--max-steps", type=int, default=DEFAULT_MAX_STEPS, help=f"--control 때 전체 방문 상한(기본 {DEFAULT_MAX_STEPS})")
     sv.set_defaults(func=_cmd_serve)
     return parser
 
