@@ -367,6 +367,7 @@ OFS v0.2.0(커밋 `131a6e0`)이 답을 주지 않거나 표현이 모호한 곳�
 - **결정 3 (verify):** `uv run pytest -q` 와 `src/sglab/probe_deliverable.py`(결과물이 `app.py` 의 `create_app` 을 가질 때만, 서버 없이 Flask 테스트 클라이언트로 시험)를 결과물 폴더에서 실행한다. 모두 통과해야 통과. **서버 기동 스모크는 하지 않는다**(격리 전, D34).
 - **결정 4 (릴리즈 승인):** `release_approval` stage(foreman)가 릴리즈 노트 초안을 쓰고, 게이트 `release_signoff`(조건 없음, 항상 열림)에서 **사람이 승인**한다. `approved` 면 `release`, 그 밖의 응답은 릴리즈 없이 `handoff`(응답에 따라 판단은 decide 호출이 한다).
 - **결정 5 (릴리즈):** 결과물 저장소에 `CHANGELOG.md` 맨 위에 항목을 추가해 커밋하고, `v0.N` 태그(기존 `v0.*` 의 최댓값+1), `git archive` 로 만든 zip 을 기록 폴더의 `release/` 에 둔다. 서버 업로드나 패키지 저장소 배포는 하지 않는다.
+- **실측(2026-12-25, haiku, 새 앱 1회):** 실제 에이전트로 전체 경로가 완주했다. `triage → spec → implement → review → implement → review → verify → release_approval → release → handoff`, 비용 $0.089, 에이전트 호출 10회. verify 는 pytest 23 통과와 점검 도구 17개 시험 통과, 릴리즈 `v0.1`(작업 커밋과 릴리즈 커밋이 따로, 태그 `run/<id>` 와 `v0.1`, zip 생성). 표본 1회라 안정성 주장은 아니다.
 - **한계:** 점검 도구는 운영 팩토리의 라우트 규약을 가정한다. verify 가 실패해 implement 로 돌아가는 횟수에는 별도 상한이 없고 전체 방문 상한(50)에 기댄다. 운영 팩토리만 고쳤고 `templates/memo-app` 은 그대로다.
 - **구현:** `verify.py`, `release.py`, `executor.AgentExecutor._tool_stage`, `factory/factory.yaml`(`verify`, `release_approval`, `release`), `factory/workers/verifier`, `factory/workers/releaser`. 시험용 시나리오 `tests/fixtures/scenarios/factory-revise.yaml`.
 
