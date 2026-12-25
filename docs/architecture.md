@@ -39,7 +39,7 @@ sglab simulate / explore <루트>
 
 세 가지 모두 **검증을 통과한 팩토리만** 다룬다. `simulate`·`explore` 는 에이전트를 실행하지 않고, `extends`(공유 blueprint)는 내려받지 않으므로 `unsupported` 로 멈춘다.
 실행 의미(전이 선택, 게이트, 상한, 중첩 scope, 정책, 탐색)는 [decisions.md](decisions.md) 의 D19~D25 다.
-`sglab run` 은 `runtime.simulate` 에 `Executor`(`executor.AgentExecutor`)를 꽂아 쓴다. 시나리오 대신 에이전트가 분기를 고르고 사람이 게이트에 응답하며, `agent.call_agent` 가 `claude -p` 를 한 번 실행한다. 규칙은 D26~D40 이다.
+`sglab run` 은 `runtime.simulate` 에 `Executor`(`executor.AgentExecutor`)를 꽂아 쓴다. 시나리오 대신 에이전트가 분기를 고르고 사람이 게이트에 응답하며, `agent.call_agent` 가 `claude -p` 를 한 번 실행한다. 규칙은 D26~D42 이다.
 
 ## 모듈별 책임
 
@@ -117,6 +117,7 @@ OFS 스키마에는 `$id` 가 없고 상대 `$ref` 를 쓴다. `schema_validate.
 | `tests/test_explore.py` | 탐색 모드(경로 열거, 순환, 막다른 stage, 중첩 scope, `explore` CLI) |
 | `tests/test_deliverable.py` | 산출물 git 저장소화(실제 git) |
 | `tests/test_verify_release.py` | verify·release 와 결정적 stage(재생 포함) |
+| `tests/test_safety.py` | 운영 안전(비용 상한, 재시도, verify 상한, 게이트 시간 제한, CLI 옵션) |
 | `tests/test_jobs.py` | 실행 관리(가짜 launcher, 실제 하위 프로세스 + 가짜 claude) |
 | `tests/test_web.py` | 대시보드·웹 UI·POST 보안·JSON 제어 |
 | `tests/test_server.py` | 읽기 API(경로, 보안, HTTP) |

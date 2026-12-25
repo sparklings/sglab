@@ -21,7 +21,7 @@ th,td{padding:7px 10px;border-bottom:1px solid var(--line);text-align:left;verti
 tr:last-child td{border-bottom:0}.mut{color:var(--mut)}.num{text-align:right;white-space:nowrap}.path{font-size:12px;color:var(--mut)}
 .badge{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;border:1px solid var(--line)}
 .completed{color:var(--ok);border-color:var(--ok)}.running{color:var(--acc);border-color:var(--acc)}.gate-pending{color:var(--warn);border-color:var(--warn)}
-.incomplete,.agent-error,.agent-timeout,.step-limit,.invalid-choice,.resume-mismatch,.agent-not-found{color:var(--bad);border-color:var(--bad)}
+.incomplete,.cost-limit,.verify-failed,.agent-error,.agent-timeout,.step-limit,.invalid-choice,.resume-mismatch,.agent-not-found{color:var(--bad);border-color:var(--bad)}
 .bar{height:6px;background:var(--acc);border-radius:3px;min-width:1px}.panel{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:14px;margin-bottom:12px}
 textarea,input[type=text]{width:100%;padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg);font:inherit}
 button{padding:7px 14px;border:0;border-radius:6px;background:var(--acc);color:#fff;font:inherit;cursor:pointer}button.sec{background:transparent;color:var(--acc);border:1px solid var(--acc)}
@@ -92,7 +92,8 @@ def _new_request_form(token: str, workdir: str) -> str:
 def _gate_form(token: str, run_id: str, gate: dict) -> str:
     return (
         '<div class="panel">'
-        f'<b>{esc(gate.get("gate"))}</b> <span class="mut">(stage {esc(gate.get("stage"))}, 실행 <a href="/runs/{esc(run_id)}">{esc(run_id)}</a>)</span>'
+        f'<b>{esc(gate.get("gate"))}</b> <span class="mut">(stage {esc(gate.get("stage"))}, 실행 <a href="/runs/{esc(run_id)}">{esc(run_id)}</a>'
+        + (f', 대기 시작 {esc(gate["waitingSince"])}' if gate.get("waitingSince") else "") + ')</span>'
         f'<p>{esc(gate.get("prompt"))}</p><p class="mut">기대하는 응답: {esc(gate.get("outputs"))}</p>'
         f'<form method="post" action="/ui/runs/{esc(run_id)}/gate" class="row"><input type="hidden" name="token" value="{esc(token)}">'
         '<input type="text" name="answer" value="approved" maxlength="2000" required><button type="submit">응답 보내기</button></form></div>'
@@ -137,12 +138,30 @@ def _releases_table(releases: list[dict]) -> str:
     return f"<table><tr><th>버전</th><th>실행</th><th>커밋</th><th>아카이브</th></tr>{rows}</table>"
 
 
-def dashboard(runs: list[dict], gates: list[dict], releases: list[dict], *, control: bool, token: str, workdir: str = "", msg: str | None = None) -> str:
-    busy = any(r.get("running") for r in runs)
+def _cancel_form(token: str, run_id: str) -> str:
+    return (f'<form method="post" action="/ui/runs/{esc(run_id)}/cancel" style="display:inline"><input type="hidden" name="token" value="{esc(token)}">'
+            '<button type="submit" class="sec">취소</button></form>')
+
+
+def _queue_section(queue: list[dict], control: bool, token: str) -> str:
+    if not queue:
+        return ""
+    kinds = {"start": "새 요청", "gate": "게이트 응답", "resume": "이어하기"}
+    rows = "".join(
+        f'<tr><td class="num">{esc(q["position"])}</td><td>{esc(kinds.get(q["kind"], q["kind"]))}</td>'
+        f'<td><a href="/runs/{esc(q["runId"])}">{esc(q["runId"])}</a><div class="path">{esc((q.get("request") or "")[:60])}</div></td>'
+        f'<td class="path">{esc(q.get("queuedAt"))}</td><td>{_cancel_form(token, q["runId"]) if control else ""}</td></tr>' for q in queue
+    )
+    return f'<h2>대기열 ({len(queue)})</h2><table><tr><th class="num">순서</th><th>종류</th><th>실행</th><th>대기 시작</th><th></th></tr>{rows}</table>'
+
+
+def dashboard(runs: list[dict], gates: list[dict], releases: list[dict], *, control: bool, token: str, workdir: str = "", msg: str | None = None,
+              queue: list[dict] | None = None) -> str:
+    busy = any(r.get("running") for r in runs) or bool(queue)
     body = (
         _header(control) + "<main>" + _flash(msg) + _stats(runs, releases)
         + (_new_request_form(token, workdir) if control else '<p class="mut">읽기 전용입니다. 웹에서 실행하려면 <code>sglab serve --control</code> 로 시작하세요.</p>')
-        + _gates_section(gates, control, token) + "<h2>실행</h2>" + _runs_table(runs) + "<h2>릴리즈</h2>" + _releases_table(releases) + "</main>"
+        + _gates_section(gates, control, token) + _queue_section(queue or [], control, token) + "<h2>실행</h2>" + _runs_table(runs) + "<h2>릴리즈</h2>" + _releases_table(releases) + "</main>"
     )
     return page("sglab 대시보드", body, refresh=4 if busy else None)
 
@@ -192,9 +211,10 @@ def run_page(detail: dict, *, control: bool, token: str, msg: str | None = None)
     return page(f"{r['id']} · sglab", "".join(parts), refresh=3 if running else None)
 
 
-def startup_failure_page(run_id: str, progress: list[str], *, control: bool) -> str:
-    body = (_header(control) + f'<main><p><a href="/">← 목록</a></p><h2>{esc(run_id)} {badge("incomplete")}</h2>'
-            '<p>기록이 만들어지기 전에 끝났거나 시작 중입니다.</p>' + (f"<pre>{esc(chr(10).join(progress))}</pre>" if progress else "") + "</main>")
+def startup_failure_page(run_id: str, progress: list[str], *, control: bool, queue_position: int | None = None, token: str = "") -> str:
+    wait = (f'<p>대기열 <b>{esc(queue_position)}번째</b>입니다. 앞의 실행이 끝나면 시작합니다.</p>' + (_cancel_form(token, run_id) if control else "")
+            if queue_position else "<p>기록이 만들어지기 전에 끝났거나 시작 중입니다.</p>")
+    body = (_header(control) + f'<main><p><a href="/">← 목록</a></p><h2>{esc(run_id)} {badge("incomplete")}</h2>' + wait + (f"<pre>{esc(chr(10).join(progress))}</pre>" if progress else "") + "</main>")
     return page(f"{run_id} · sglab", body, refresh=3)
 
 

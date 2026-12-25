@@ -1,6 +1,6 @@
 """웹 UI 가 `sglab run` 을 시작·이어하기 위한 실행 관리. docs/decisions.md D40.
 
-실행은 하위 프로세스(`python -m sglab run ... --yes`)로 돌린다. 게이트에서는 `run` 이 stdin 이 닫혀 `gate-pending` 으로 멈추고,
+실행은 하위 프로세스(`python -m sglab run ... --yes`)로 돌린다. 한 번에 하나만 돌리고 나머지는 **대기열**(최대 20개, 파일에 저장해 서버를 다시 켜도 유지)에서 차례를 기다린다(D41). 게이트에서는 `run` 이 stdin 이 닫혀 `gate-pending` 으로 멈추고,
 사람의 응답은 `--resume <기록> --gate-answer 게이트=응답` 으로 이어서 처리한다(기존 이어하기 재생을 그대로 쓴다).
 권한 모드·작업 폴더·타임아웃은 서버 시작 때 정한 값뿐이며 웹 요청으로 바꿀 수 없다(D29 불변). 한 번에 하나만 돌린다.
 """
@@ -11,6 +11,7 @@ import json
 import re
 import subprocess
 import sys
+import threading
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -18,6 +19,8 @@ from typing import Callable, Protocol
 
 MAX_REQUEST = 4000
 MAX_ANSWER = 2000
+MAX_QUEUE = 20
+QUEUE_FILE = ".queue.json"
 _ID = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]*$")
 
 
@@ -41,6 +44,9 @@ class ControlConfig:
     model: str | None = None
     stage_timeout: int | None = None
     max_steps: int = 50
+    max_cost: float | None = None
+    retries: int = 0
+    max_verify_failures: int | None = None
 
 
 def launch(cmd: list[str], run_dir: Path) -> subprocess.Popen:
@@ -59,14 +65,36 @@ class JobManager:
         self.config = config
         self.launcher = launcher
         self._procs: dict[str, Proc] = {}
+        self._lock = threading.RLock()  # pump 스레드와 요청 처리 스레드가 함께 쓴다
+        self._queue: list[dict] = self._load_queue()
 
     # ---- 상태 ----
     def running_ids(self) -> set[str]:
-        self._procs = {i: p for i, p in self._procs.items() if p.poll() is None}
-        return set(self._procs)
+        with self._lock:
+            self._procs = {i: p for i, p in self._procs.items() if p.poll() is None}
+            return set(self._procs)
 
     def is_running(self, run_id: str) -> bool:
         return run_id in self.running_ids()
+
+    def queue_info(self) -> list[dict]:
+        with self._lock:
+            return [{"runId": q["runId"], "kind": q["kind"], "request": q.get("request"), "queuedAt": q["queuedAt"], "position": i}
+                    for i, q in enumerate(self._queue, 1)]
+
+    def busy_ids(self) -> set[str]:
+        """실행 중이거나 대기열에 있는 실행(응답·이어하기를 또 받지 않는다)."""
+        with self._lock:
+            return self.running_ids() | {q["runId"] for q in self._queue}
+
+    def pump(self) -> None:
+        """실행 중인 작업이 없으면 대기열 맨 앞을 시작한다. 서버가 주기적으로 부른다."""
+        with self._lock:
+            if self.running_ids() or not self._queue:
+                return
+            item = self._queue.pop(0)
+            self._save_queue()
+            self._procs[item["runId"]] = self.launcher(item["cmd"], self.config.log_dir / item["runId"])
 
     # ---- 동작 ----
     def start(self, request: str) -> str:
@@ -75,12 +103,12 @@ class JobManager:
             raise JobError("요청이 비어 있습니다.")
         if len(request) > MAX_REQUEST:
             raise JobError(f"요청이 너무 깁니다({MAX_REQUEST}자 이하).")
-        self._ensure_idle()
-        run_id = self._new_id()
-        (self.config.log_dir / run_id).mkdir(parents=True)  # 이름을 선점한다. 시작 실패 사유(progress.log)도 여기에 남는다
-        cmd = self._base("run", run_id) + ["--request", request, "--run-id", run_id]
-        self._spawn(run_id, cmd)
-        return run_id
+        with self._lock:
+            self._ensure_room()
+            run_id = self._new_id()
+            (self.config.log_dir / run_id).mkdir(parents=True)  # 이름을 선점한다. 시작 실패 사유(progress.log)도 여기에 남는다
+            self._submit(run_id, "start", self._base("run", run_id) + ["--request", request, "--run-id", run_id], request=request)
+            return run_id
 
     def answer_gate(self, run_id: str, answer: str) -> None:
         answer = answer.strip()
@@ -88,25 +116,64 @@ class JobManager:
             raise JobError("응답이 비어 있습니다.")
         if len(answer) > MAX_ANSWER:
             raise JobError(f"응답이 너무 깁니다({MAX_ANSWER}자 이하).")
-        run_dir = self._run_dir(run_id)
-        result = self._result(run_dir)
-        pending = result.get("pendingGate")
-        if result.get("status") != "gate-pending" or not isinstance(pending, dict) or not pending.get("gate"):
-            raise JobError("이 실행은 게이트 응답을 기다리고 있지 않습니다.")
-        self._ensure_idle()
-        self._spawn(run_id, self._base("resume", run_id, run_dir) + ["--gate-answer", f"{pending['gate']}={answer}"])
+        with self._lock:
+            run_dir = self._run_dir(run_id)
+            result = self._result(run_dir)
+            pending = result.get("pendingGate")
+            if result.get("status") != "gate-pending" or not isinstance(pending, dict) or not pending.get("gate"):
+                raise JobError("이 실행은 게이트 응답을 기다리고 있지 않습니다.")
+            self._ensure_not_busy(run_id)
+            self._ensure_room()
+            self._submit(run_id, "gate", self._base("resume", run_id, run_dir) + ["--gate-answer", f"{pending['gate']}={answer}"])
 
     def resume(self, run_id: str) -> None:
-        run_dir = self._run_dir(run_id)
-        if self._result(run_dir).get("status") == "completed":
-            raise JobError("이미 완료된 실행입니다.")
-        self._ensure_idle()
-        self._spawn(run_id, self._base("resume", run_id, run_dir))
+        with self._lock:
+            run_dir = self._run_dir(run_id)
+            if self._result(run_dir).get("status") == "completed":
+                raise JobError("이미 완료된 실행입니다.")
+            self._ensure_not_busy(run_id)
+            self._ensure_room()
+            self._submit(run_id, "resume", self._base("resume", run_id, run_dir))
+
+    def cancel(self, run_id: str) -> None:
+        """대기열에 있는 작업을 뺀다. 실행 중인 작업은 취소하지 못한다."""
+        with self._lock:
+            for i, q in enumerate(self._queue):
+                if q["runId"] == run_id:
+                    del self._queue[i]
+                    self._save_queue()
+                    if q["kind"] == "start":
+                        try:
+                            (self.config.log_dir / run_id).rmdir()  # 서버가 만든 빈 폴더만 지운다(기록이 생겼으면 남는다)
+                        except OSError:
+                            pass
+                    return
+            raise JobError("실행 중인 작업은 취소할 수 없습니다." if self.is_running(run_id) else "대기열에 없는 작업입니다.")
 
     # ---- 내부 ----
-    def _ensure_idle(self) -> None:
-        if self.running_ids():
-            raise JobBusy("다른 실행이 진행 중입니다. 끝난 뒤에 다시 시도하세요.")
+    def _ensure_not_busy(self, run_id: str) -> None:
+        if run_id in self.busy_ids():
+            raise JobBusy("이 실행은 이미 실행 중이거나 대기열에 있습니다.")
+
+    def _ensure_room(self) -> None:
+        if len(self._queue) >= MAX_QUEUE:
+            raise JobBusy(f"대기열이 가득 찼습니다({MAX_QUEUE}개). 끝난 뒤에 다시 시도하세요.")
+
+    def _queue_path(self) -> Path:
+        return self.config.log_dir / QUEUE_FILE
+
+    def _load_queue(self) -> list[dict]:
+        try:
+            data = json.loads(self._queue_path().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        return [q for q in data if isinstance(q, dict) and {"runId", "kind", "cmd", "queuedAt"} <= q.keys()] if isinstance(data, list) else []
+
+    def _save_queue(self) -> None:
+        self.config.log_dir.mkdir(parents=True, exist_ok=True)
+        tmp = self._queue_path().with_suffix(".tmp")
+        tmp.write_text(json.dumps(self._queue, ensure_ascii=False, indent=1), encoding="utf-8", newline="\n")
+        tmp.replace(self._queue_path())
 
     def _new_id(self) -> str:
         base = datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -133,6 +200,9 @@ class JobManager:
     def _base(self, mode: str, run_id: str, run_dir: Path | None = None) -> list[str]:
         c = self.config
         cmd = [sys.executable, "-m", "sglab", "run", str(c.factory), "--yes", "--format", "json", "--max-steps", str(c.max_steps)]
+        for flag, value in (("--max-cost", c.max_cost), ("--retries", c.retries or None), ("--max-verify-failures", c.max_verify_failures)):
+            if value is not None:  # 서버를 시작할 때 정한 운영 안전 한도를 하위 실행에도 그대로 건다(이어하기에서도)
+                cmd += [flag, str(value)]
         if mode == "resume":
             cmd += ["--resume", str(run_dir)]
         else:
@@ -145,5 +215,9 @@ class JobManager:
             cmd += ["--log-dir", str(c.log_dir)]
         return cmd
 
-    def _spawn(self, run_id: str, cmd: list[str]) -> None:
-        self._procs[run_id] = self.launcher(cmd, self.config.log_dir / run_id)
+    def _submit(self, run_id: str, kind: str, cmd: list[str], request: str | None = None) -> None:
+        """실행 중인 작업이 없고 대기열이 비었으면 바로 시작하고, 아니면 대기열에 넣는다."""
+        item = {"runId": run_id, "kind": kind, "cmd": cmd, "request": request, "queuedAt": datetime.now().isoformat(timespec="seconds")}
+        self._queue.append(item)
+        self._save_queue()
+        self.pump()

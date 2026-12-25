@@ -60,13 +60,13 @@ class FakeTools:
         return {"version": f"v0.{n}", "tag": f"v0.{n}", "commit": "abcdef1234567890", "archive": str(archive_dir / f"ws-v0.{n}.zip"), "changelog": "CHANGELOG.md"}
 
 
-def make(tmp_path, agent, ask=None, gate_answers=None, progress=None, tools=None) -> AgentExecutor:
+def make(tmp_path, agent, ask=None, gate_answers=None, progress=None, tools=None, **kw) -> AgentExecutor:
     tools = tools or FakeTools()
     gate_answers = {"release_signoff": ["approved"], **(gate_answers or {})}  # 릴리즈 승인 게이트는 늘 열린다
     return AgentExecutor.from_factory(
         FACTORY, config=AgentConfig(workdir=tmp_path / "ws"), request="메모에 태그를 추가해줘",
         log_dir=tmp_path / "log", ask=ask, progress=progress or (lambda msg: None), agent=agent, gate_answers=gate_answers,
-        verify_fn=tools.verify, release_fn=tools.release,
+        verify_fn=tools.verify, release_fn=tools.release, **kw,
     )
 
 

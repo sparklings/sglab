@@ -20,8 +20,10 @@ from __future__ import annotations
 
 import hmac
 import json
+import threading
 import re
 import secrets
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlencode, urlsplit
@@ -59,16 +61,17 @@ def _releases(log_dir: Path) -> list[dict]:
 def _gates(log_dir: Path, jobs: JobManager | None = None) -> list[dict]:
     """응답을 기다리며 멈춘 게이트. run.json 의 `pendingGate` 를 쓰고, 없는 옛 기록은 멈춤 메시지에서 뽑는다. 진행 중인 실행은 뺀다."""
     out = []
-    running = jobs.running_ids() if jobs else set()
+    busy = jobs.busy_ids() if jobs else set()
     for r in list_runs(log_dir):
-        if r.status != "gate-pending" or r.id in running:
+        if r.status != "gate-pending" or r.id in busy:
             continue
         result = _read_json(Path(r.log_dir) / "run.json")
         pending = result.get("pendingGate") if isinstance(result.get("pendingGate"), dict) else None
         m = _GATE_MSG.search(str(result.get("message", "")))
         gate, stage = (pending["gate"], pending["stage"]) if pending else ((m.group(1), m.group(2)) if m else (None, None))
         if gate:
-            item = {"runId": r.id, "gate": gate, "stage": stage, "resume": f"sglab run <팩토리> --resume {r.id} --gate-answer {gate}=<응답>"}
+            since = datetime.fromtimestamp((Path(r.log_dir) / "run.json").stat().st_mtime).isoformat(timespec="seconds")
+            item = {"runId": r.id, "gate": gate, "stage": stage, "waitingSince": since, "resume": f"sglab run <팩토리> --resume {r.id} --gate-answer {gate}=<응답>"}
             if pending:
                 item |= {"prompt": pending.get("prompt", ""), "outputs": pending.get("outputs", "")}
             out.append(item)
@@ -117,6 +120,8 @@ def route(log_dir: Path, target: str, jobs: JobManager | None = None) -> tuple[i
         if limit is not None and limit < 1:
             return 400, {"error": "limit 은 1 이상이어야 합니다"}
         return 200, _listing(log_dir, jobs, limit)
+    if rest == ["queue"]:
+        return 200, jobs.queue_info() if jobs else []
     if rest == ["gates"]:
         return 200, _gates(log_dir, jobs)
     if rest == ["releases"]:
@@ -189,7 +194,7 @@ def make_server(log_dir: Path, host: str = "127.0.0.1", port: int = 8765, *, job
             workdir = str(jobs.config.workdir) if jobs else ""
             if parts.path == "/":
                 runs = _listing(log_dir, jobs)
-                return self._html(200, ui.dashboard(runs, _gates(log_dir, jobs), _releases(log_dir), control=control, token=secret if control else "",
+                return self._html(200, ui.dashboard(runs, _gates(log_dir, jobs), _releases(log_dir), queue=jobs.queue_info() if jobs else [], control=control, token=secret if control else "",
                                                     workdir=workdir, msg=msg))
             if len(segs) == 2 and segs[0] == "runs":
                 detail = _detail(log_dir, segs[1], jobs)
@@ -197,7 +202,8 @@ def make_server(log_dir: Path, host: str = "127.0.0.1", port: int = 8765, *, job
                     return self._html(200, ui.run_page(detail, control=control, token=secret if control else "", msg=msg))
                 d = log_dir / segs[1]
                 if _ID.match(segs[1]) and segs[1] not in (".", "..") and d.is_dir() and not (d / "meta.json").exists():
-                    return self._html(200, ui.startup_failure_page(segs[1], _progress(d), control=control))
+                    position = next((q["position"] for q in (jobs.queue_info() if jobs else []) if q["runId"] == segs[1]), None)
+                    return self._html(200, ui.startup_failure_page(segs[1], _progress(d), control=control, queue_position=position, token=secret if control else ""))
             return self._html(404, ui.not_found_page(control))
 
         # ---- POST ----
@@ -256,11 +262,15 @@ def make_server(log_dir: Path, host: str = "127.0.0.1", port: int = 8765, *, job
             try:
                 if segs == ["api", "runs"] or segs == ["ui", "run"]:
                     run_id = jobs.start(str(data.get("request", "")))
-                    return self._json(201, {"id": run_id}) if segs[0] == "api" else self._see_other(_redirect_target(run_id, None))
-                if len(segs) == 4 and segs[0] in ("api", "ui") and segs[1] in ("runs",) and segs[3] in ("gate", "resume"):
+                    queued = any(q["runId"] == run_id for q in jobs.queue_info())
+                    return self._json(201, {"id": run_id, "queued": queued}) if segs[0] == "api" else self._see_other(_redirect_target(run_id, None))
+                if len(segs) == 4 and segs[0] in ("api", "ui") and segs[1] in ("runs",) and segs[3] in ("gate", "resume", "cancel"):
                     run_id = segs[2]
                     if segs[3] == "gate":
                         jobs.answer_gate(run_id, str(data.get("answer", "")))
+                    elif segs[3] == "cancel":
+                        jobs.cancel(run_id)
+                        return self._json(202, {"id": run_id}) if segs[0] == "api" else self._see_other(_redirect_target(None, "대기열에서 뺐습니다."))
                     else:
                         jobs.resume(run_id)
                     return self._json(202, {"id": run_id}) if segs[0] == "api" else self._see_other(_redirect_target(run_id, None))
@@ -284,4 +294,18 @@ def make_server(log_dir: Path, host: str = "127.0.0.1", port: int = 8765, *, job
 
     server = ThreadingHTTPServer((host, port), Handler)
     server.token = secret  # type: ignore[attr-defined]
+    if jobs is not None:
+        stop = threading.Event()
+        jobs.pump()  # 이전 서버가 남긴 대기열이 있으면 바로 이어서 시작한다
+
+        def pump_loop() -> None:
+            while not stop.wait(1.0):
+                try:
+                    jobs.pump()
+                except Exception:  # noqa: BLE001 - 시작 실패(launcher 오류)가 서버를 죽이지 않게 한다
+                    pass
+
+        threading.Thread(target=pump_loop, daemon=True, name="sglab-queue").start()
+        close = server.server_close
+        server.server_close = lambda: (stop.set(), close())  # type: ignore[method-assign]
     return server

@@ -68,8 +68,9 @@ class TestRoute:
 
     def test_pending_gates_are_parsed_from_the_stop_message(self, logs):
         code, body = route(logs, "/api/gates")
-        assert code == 200 and body == [{"runId": "20261225-100000", "gate": "schema_signoff", "stage": "spec",
-                                         "resume": "sglab run <팩토리> --resume 20261225-100000 --gate-answer schema_signoff=<응답>"}]
+        assert code == 200 and len(body) == 1 and body[0].pop("waitingSince")  # 대기 시작 시각(run.json 수정 시각)
+        assert body == [{"runId": "20261225-100000", "gate": "schema_signoff", "stage": "spec",
+                         "resume": "sglab run <팩토리> --resume 20261225-100000 --gate-answer schema_signoff=<응답>"}]
 
     def test_releases_list(self, logs):
         code, body = route(logs, "/api/releases")

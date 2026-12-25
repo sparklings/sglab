@@ -157,10 +157,15 @@ class TestControl:
         code, headers, _ = web.form("/ui/run", {"request": "   "})
         assert code == 303 and headers["Location"].startswith("/?msg=") and web.launcher.calls == []
 
-    def test_second_start_while_running_is_reported(self, web):
+    def test_second_start_while_running_waits_in_the_queue(self, web):
         web.form("/ui/run", {"request": "첫째"})
         code, headers, _ = web.form("/ui/run", {"request": "둘째"})
-        assert code == 303 and "msg=" in headers["Location"] and len(web.launcher.calls) == 1
+        assert code == 303 and headers["Location"].startswith("/runs/") and len(web.launcher.calls) == 1
+        _, _, html = web.request("GET", "/")
+        assert "대기열" in html and "둘째" in html and "취소" in html  # 대시보드에 대기열과 취소 버튼이 보인다
+        queued_id = headers["Location"].rsplit("/", 1)[1]
+        _, _, page = web.request("GET", f"/runs/{queued_id}")
+        assert "대기" in page and "1번째" in page
 
     def test_gate_answer_resumes(self, web, tmp_path):
         write_run(tmp_path, "r1")
@@ -194,9 +199,24 @@ class TestJsonApiControl:
         code, _, _ = web.request("POST", "/api/runs", "{not json", {"X-Sglab-Token": TOKEN}, ctype="application/json")
         assert code == 400
 
-    def test_busy_is_409(self, web):
+    def test_second_request_is_queued_and_queue_endpoint_lists_it(self, web):
         self.j(web, "POST", "/api/runs", {"request": "첫째"})
-        assert self.j(web, "POST", "/api/runs", {"request": "둘째"})[0] == 409
+        code, _, body = self.j(web, "POST", "/api/runs", {"request": "둘째"})
+        assert code == 201 and json.loads(body)["queued"] is True
+        code, _, body = web.request("GET", "/api/queue")
+        assert code == 200 and [q["kind"] for q in json.loads(body)] == ["start"]
+
+    def test_cancel_endpoint(self, web):
+        self.j(web, "POST", "/api/runs", {"request": "첫째"})
+        queued = json.loads(self.j(web, "POST", "/api/runs", {"request": "둘째"})[2])["id"]
+        assert self.j(web, "POST", f"/api/runs/{queued}/cancel", {})[0] == 202
+        assert json.loads(web.request("GET", "/api/queue")[2]) == []
+        assert self.j(web, "POST", f"/api/runs/{queued}/cancel", {})[0] == 400
+
+    def test_queue_full_is_409(self, web):
+        for i in range(21):
+            assert self.j(web, "POST", "/api/runs", {"request": f"요청 {i}"})[0] == 201
+        assert self.j(web, "POST", "/api/runs", {"request": "넘침"})[0] == 409
 
     def test_gate_and_resume_endpoints(self, web, tmp_path):
         write_run(tmp_path, "r1")
@@ -224,3 +244,13 @@ class TestEncoding:
         # 셸 코드페이지로 깨진 바이트가 에이전트 요청으로 들어가면 안 된다.
         code, _, body = web.request("POST", "/api/runs", "{\"request\": \"메모\"}".encode("cp949"), {"X-Sglab-Token": TOKEN}, ctype="application/json")
         assert code == 400 and "UTF-8" in body and web.launcher.calls == []
+
+
+class TestGateAge:
+    def test_pending_gate_shows_since_when(self, web, tmp_path):
+        seed(tmp_path)
+        _, _, body = web.request("GET", "/api/gates")
+        gate = json.loads(body)[0]
+        assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d", gate["waitingSince"])
+        _, _, html = web.request("GET", "/")
+        assert "대기 시작" in html and gate["waitingSince"][:10] in html

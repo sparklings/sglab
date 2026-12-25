@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -31,6 +32,7 @@ from .verify import run_verify
 _GATE_RETRIES = 3
 
 AgentFn = Callable[..., AgentResult]
+RETRYABLE = ("agent-error", "agent-timeout")  # agent-not-found 처럼 다시 해도 소용없는 실패는 재시도하지 않는다
 # 에이전트 없이 sglab 이 직접 실행하는 stage 의 worker 역할(D37): verify 는 점검, custom 은 릴리즈.
 TOOL_ROLES = ('verify', 'custom')
 
@@ -43,6 +45,31 @@ def check_workdir(workdir: Path, factory_root: Path) -> Path:
     if fr == wd or fr.is_relative_to(wd) or wd.is_relative_to(fr):
         raise ScenarioError(f"작업 폴더({wd})가 팩토리 정의({fr})와 겹칩니다. 에이전트가 정의를 고칠 수 있어 거부합니다.")
     return wd
+
+
+def timed_input(prompt: str, timeout: float | None, input_fn: Callable[[str], str] = input) -> str:
+    """`input` 에 제한 시간을 둔다. 시간 안에 답이 없으면 EOFError(게이트는 gate-pending 으로 멈추고 이어하기로 답할 수 있다).
+
+    입력 대기는 데몬 스레드에서 하고, 시간이 지나면 그 스레드는 버린다(프로세스가 끝나면 함께 사라진다).
+    """
+    if timeout is None:
+        return input_fn(prompt)
+    box: dict = {}
+
+    def read() -> None:
+        try:
+            box["value"] = input_fn(prompt)
+        except BaseException as err:  # noqa: BLE001 - 읽는 쪽 스레드로 그대로 전달한다
+            box["error"] = err
+
+    thread = threading.Thread(target=read, daemon=True)
+    thread.start()
+    thread.join(timeout)
+    if thread.is_alive():
+        raise EOFError(f"{timeout:g}초 안에 응답이 없었습니다.")
+    if "error" in box:
+        raise box["error"]
+    return box["value"]
 
 
 @dataclass
@@ -98,7 +125,17 @@ class AgentExecutor:
         replay: Replay | None = None,
         verify_fn: Callable[..., Any] | None = None,
         release_fn: Callable[..., dict] | None = None,
+        max_cost: float | None = None,
+        retries: int = 0,
+        max_verify_failures: int = 3,
+        gate_timeout: float | None = None,
+        sleep: Callable[[float], None] = time.sleep,
     ):
+        if max_cost is not None and max_cost <= 0:
+            raise ValueError("max_cost 는 0 보다 커야 합니다.")
+        if retries < 0 or max_verify_failures < 1:
+            raise ValueError("retries 는 0 이상, max_verify_failures 는 1 이상이어야 합니다.")
+        self.max_cost, self.retries, self.max_verify_failures, self.sleep = max_cost, retries, max_verify_failures, sleep
         self.config = config
         self.verify_fn, self.release_fn = verify_fn, release_fn  # None 이면 호출 시점의 run_verify·make_release(테스트에서 바꿔 끼울 수 있게)
         self.request = request.strip()
@@ -106,7 +143,8 @@ class AgentExecutor:
         self.workers = workers  # 이름 -> {"role", "body"}
         self.skills = skills  # (이름, 본문, 소유 worker 또는 None=공용)
         self.log_dir = log_dir
-        self.ask = ask or (lambda prompt: input(prompt))  # 호출 시점의 input 을 쓴다(테스트에서 바꿔 끼울 수 있게)
+        # 호출 시점의 input 을 쓴다(테스트에서 바꿔 끼울 수 있게). gate_timeout 이 있으면 시간 안에 답이 없을 때 EOF 로 보고 멈춘다(D41).
+        self.ask = ask or (lambda prompt: timed_input(prompt, gate_timeout, input_fn=lambda q: input(q)))
         self.say = progress or (lambda msg: print(msg, file=sys.stderr, flush=True))
         self.agent = agent
         # 미리 지정한 게이트 응답(게이트 이름 -> 방문할 때마다 앞에서부터 하나씩 소비). 소진되면 사람에게 묻는다.
@@ -185,6 +223,10 @@ class AgentExecutor:
             data = self._run_tool(ctx, role)
             self.say(f"  ✓ {ctx.name} {role}  {time.monotonic() - started:.1f}s")
             self._log(ctx, "work", {"tool": role, "structured": data, "text": data["summary"], "costUsd": 0.0, "durationMs": 0, "turns": 0, "denials": []})
+        if role == "verify" and not data["data"]["passed"]:
+            failed = 1 + sum(1 for s in ctx.history if s.run and s.run.get("tool") == "verify" and not (s.run.get("data") or {}).get("passed", True))
+            if failed >= self.max_verify_failures:
+                raise ExecutionStop("verify-failed", f"verify 가 {failed}번 실패해 멈췄습니다(상한 {self.max_verify_failures}). 마지막 결과:\n{data['summary']}")
         nxt = None
         if role == "verify" and len(ctx.edges) >= 2:  # 첫 번째 전이는 통과, 두 번째는 실패(D37)
             nxt = ctx.edges[0]["stage"] if data["data"]["passed"] else ctx.edges[1]["stage"]
@@ -336,13 +378,21 @@ class AgentExecutor:
             self.replayed_cost += result.cost_usd
             self.say(f"↺ {ctx.name} ({ctx.worker or '-'}) {kind}  이전 실행 결과 재사용  ${result.cost_usd:.4f}")
             return result
-        self.say(f"▶ {ctx.name} ({ctx.worker or '-'}) {kind} …")
         started = time.monotonic()
-        try:
-            result = self.agent(self.config, prompt, tools=tools, schema=schema, system_prompt=system, permission_mode=permission_mode)
-        except AgentError as err:
-            self._log(ctx, kind, {"prompt": prompt, "systemPrompt": system, "tools": list(tools), "error": str(err), "status": err.status})
-            raise ExecutionStop(err.status, f"stage '{ctx.name}': {err}") from err
+        attempts = self.retries + 1
+        for attempt in range(1, attempts + 1):
+            self._check_cost(ctx)
+            self.say(f"▶ {ctx.name} ({ctx.worker or '-'}) {kind} …" + (f"  (재시도 {attempt - 1}/{self.retries})" if attempt > 1 else ""))
+            try:
+                result = self.agent(self.config, prompt, tools=tools, schema=schema, system_prompt=system, permission_mode=permission_mode)
+                break
+            except AgentError as err:
+                self._log(ctx, kind, {"prompt": prompt, "systemPrompt": system, "tools": list(tools), "error": str(err), "status": err.status})
+                if attempt < attempts and err.status in RETRYABLE:  # 일시적일 수 있는 실패만 다시 시도한다(실패 기록은 남는다)
+                    self.say(f"  ⚠ {err.status}: {err}  → 잠시 뒤 다시 시도합니다")
+                    self.sleep(min(30, 2 * attempt))
+                    continue
+                raise ExecutionStop(err.status, f"stage '{ctx.name}': {err}") from err
         self.total_cost += result.cost_usd
         self._log(ctx, kind, {
             "prompt": prompt, "systemPrompt": system, "tools": list(tools), "structured": result.structured, "text": result.text,
@@ -351,6 +401,12 @@ class AgentExecutor:
         denied = f"  (거부된 도구 호출 {len(result.denials)}건)" if result.denials else ""
         self.say(f"  ✓ {ctx.name} {kind}  {time.monotonic() - started:.1f}s  ${result.cost_usd:.4f}{denied}")
         return result
+
+    def _check_cost(self, ctx: StageContext) -> None:
+        """새 호출을 시작하기 전에 누적 비용이 상한에 닿았으면 멈춘다(이어하기로 재사용한 비용도 센다). 넘는 폭은 호출 한 번 이내."""
+        if self.max_cost is not None and self.total_cost >= self.max_cost:
+            raise ExecutionStop("cost-limit", f"누적 비용 ${self.total_cost:.4f} 이(가) 상한 ${self.max_cost:g} 에 닿아 stage '{ctx.name}' 전에 멈췄습니다. "
+                                              "상한을 올려 --resume 으로 이어할 수 있습니다.")
 
     def _next_event(self, kind: str, ctx: StageContext, gate: str | None = None) -> dict | None:
         """재생할 이전 기록의 다음 항목. 기록이 끝났으면 None(이후는 실제로 실행). 어긋나면 멈춘다."""

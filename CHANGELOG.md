@@ -5,6 +5,8 @@
 ## [Unreleased]
 
 ### Added
+- 운영 안전(S7): `run --max-cost`(옵트인 비용 상한, 종료 상태 `cost-limit`), `--retries`(일시적 실패 재시도), `--max-verify-failures`(기본 3, `verify-failed`), `--gate-timeout`(터미널 게이트 응답 시간). 이어하기에서 한도를 올릴 수 있고 `meta.json` 에 저장한다. 결정 D41.
+- 웹 요청 대기열: 실행 중이면 새 요청·게이트 응답·이어하기를 FIFO 대기열(최대 20, 파일에 저장, 취소 가능)에 넣는다. `GET /api/queue`, 대시보드 "대기열". 게이트 대기 시작 시각(`waitingSince`). `serve --control` 에 `--max-cost`, `--retries`, `--max-verify-failures`. 결정 D42.
 - 대시보드(S4): `serve` 의 `GET /`(통계·실행 표·게이트·릴리즈)와 `GET /runs/<id>`(단계·요약·산출물·진행 출력). JS 없음, 모든 값 이스케이프, CSP. `/api/runs` 에 `running`, `/api/runs/<id>` 에 `pendingGate`·`progress`, `/api/runs/<id>/progress`. 결정 D39.
 - 웹 UI(S5): `serve --control` 로 웹에서 실행 시작·게이트 응답·이어하기(한 번에 하나, 설정 고정, 권한 모드 `acceptEdits` 고정). POST 는 Host·Origin·토큰·본문 크기·UTF-8 검사. `run --run-id`, `run.json` 의 `pendingGate`. 결정 D40.
 - 산출물 저장소화(S1): 작업 폴더를 git 저장소로 다루고 완료한 실행을 커밋·`run/<id>` 태그로 남긴다(`deliverable`, `baseCommit`). `runs` 에 `commit`·`tag`·`release`. 결정 D36.

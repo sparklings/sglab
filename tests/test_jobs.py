@@ -55,14 +55,15 @@ def write_run(tmp_path, run_id, status="gate-pending", pending=True):
 class TestStart:
     def test_start_builds_a_safe_argument_list_and_returns_the_run_id(self, tmp_path):
         launcher = Launcher()
-        jobs = JobManager(cfg(tmp_path, model="claude-haiku-5-5", stage_timeout=300, max_steps=20), launcher)
+        jobs = JobManager(cfg(tmp_path, model="claude-haiku-5-5", stage_timeout=300, max_steps=20, max_cost=1.5, retries=2, max_verify_failures=4), launcher)
         run_id = jobs.start("  메모 앱을 만들어줘; rm -rf /  ")
         cmd, run_dir = launcher.calls[0]
         assert re.fullmatch(r"\d{8}-\d{6}", run_id) and run_dir == tmp_path / "runs" / run_id and run_dir.is_dir()
         assert cmd[1:4] == ["-m", "sglab", "run"] and str(FACTORY) in cmd
         assert cmd[cmd.index("--request") + 1] == "메모 앱을 만들어줘; rm -rf /"  # 인자 한 개로 넘긴다(셸을 거치지 않는다)
         for flag, value in [("--run-id", run_id), ("--workdir", str((tmp_path / "ws"))), ("--log-dir", str(tmp_path / "runs")),
-                            ("--model", "claude-haiku-5-5"), ("--stage-timeout", "300"), ("--max-steps", "20")]:
+                            ("--model", "claude-haiku-5-5"), ("--stage-timeout", "300"), ("--max-steps", "20"),
+                            ("--max-cost", "1.5"), ("--retries", "2"), ("--max-verify-failures", "4")]:
             assert cmd[cmd.index(flag) + 1] == value
         assert "--yes" in cmd and "--permission-mode" not in cmd  # 권한 모드는 기본값(D29)을 바꾸지 못한다
 
@@ -71,16 +72,56 @@ class TestStart:
         with pytest.raises(JobError):
             JobManager(cfg(tmp_path), Launcher()).start(bad)
 
-    def test_only_one_job_at_a_time(self, tmp_path):
+    def test_only_one_job_runs_at_a_time_and_the_rest_wait_in_the_queue(self, tmp_path):
         launcher = Launcher()
         jobs = JobManager(cfg(tmp_path), launcher)
         first = jobs.start("첫 요청")
-        assert jobs.running_ids() == {first}
-        with pytest.raises(JobBusy):
-            jobs.start("둘째 요청")
-        launcher.procs[0].code = 0  # 끝났다
-        assert jobs.running_ids() == set()
-        assert jobs.start("둘째 요청") != first
+        second = jobs.start("둘째 요청")
+        third = jobs.start("셋째 요청")
+        assert jobs.running_ids() == {first} and len(launcher.calls) == 1
+        assert [q["runId"] for q in jobs.queue_info()] == [second, third] and jobs.queue_info()[0]["position"] == 1
+        launcher.procs[0].code = 0  # 첫째가 끝났다
+        jobs.pump()
+        assert jobs.running_ids() == {second} and len(launcher.calls) == 2 and [q["runId"] for q in jobs.queue_info()] == [third]
+        launcher.procs[1].code = 0
+        jobs.pump()
+        assert jobs.running_ids() == {third} and jobs.queue_info() == []
+        assert launcher.calls[1][0][launcher.calls[1][0].index("--request") + 1] == "둘째 요청"
+
+    def test_queue_is_limited(self, tmp_path):
+        jobs = JobManager(cfg(tmp_path), Launcher())
+        jobs.start("running")
+        for i in range(20):
+            jobs.start(f"대기 {i}")
+        with pytest.raises(JobBusy, match="가득"):
+            jobs.start("넘침")
+
+    def test_queue_survives_a_server_restart(self, tmp_path):
+        launcher = Launcher()
+        jobs = JobManager(cfg(tmp_path), launcher)
+        jobs.start("running")
+        waiting = jobs.start("기다리는 요청")
+        launcher2 = Launcher()
+        jobs2 = JobManager(cfg(tmp_path), launcher2)  # 서버를 다시 시작했다
+        assert [q["runId"] for q in jobs2.queue_info()] == [waiting]
+        jobs2.pump()
+        assert len(launcher2.calls) == 1 and launcher2.calls[0][1].name == waiting and jobs2.queue_info() == []
+
+    def test_cancel_removes_a_queued_start_and_its_empty_folder(self, tmp_path):
+        jobs = JobManager(cfg(tmp_path), Launcher())
+        jobs.start("running")
+        waiting = jobs.start("취소할 요청")
+        assert (tmp_path / "runs" / waiting).is_dir()
+        jobs.cancel(waiting)
+        assert jobs.queue_info() == [] and not (tmp_path / "runs" / waiting).exists()
+
+    def test_cannot_cancel_what_is_running_or_unknown(self, tmp_path):
+        jobs = JobManager(cfg(tmp_path), Launcher())
+        running = jobs.start("running")
+        with pytest.raises(JobError):
+            jobs.cancel(running)
+        with pytest.raises(JobError):
+            jobs.cancel("nope")
 
     def test_run_ids_do_not_collide_within_a_second(self, tmp_path):
         launcher = Launcher()
@@ -123,13 +164,19 @@ class TestGateAnswer:
         with pytest.raises(JobError):
             JobManager(cfg(tmp_path), Launcher()).answer_gate(run_id, "approved")
 
-    def test_busy_when_another_job_runs(self, tmp_path):
+    def test_answer_waits_in_the_queue_when_another_job_runs_and_is_not_duplicated(self, tmp_path):
         write_run(tmp_path, "r1")
         launcher = Launcher()
         jobs = JobManager(cfg(tmp_path), launcher)
         jobs.start("요청")
-        with pytest.raises(JobBusy):
+        jobs.answer_gate("r1", "approved")
+        assert [q["runId"] for q in jobs.queue_info()] == ["r1"] and jobs.queue_info()[0]["kind"] == "gate" and len(launcher.calls) == 1
+        with pytest.raises(JobBusy):  # 같은 실행의 응답이 이미 대기 중이다
             jobs.answer_gate("r1", "approved")
+        launcher.procs[0].code = 0
+        jobs.pump()
+        cmd = launcher.calls[1][0]
+        assert cmd[cmd.index("--gate-answer") + 1] == "schema_signoff=approved"
 
 
 class TestResume:

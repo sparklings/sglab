@@ -14,12 +14,12 @@ from sglab.cli import _factory_fingerprint, main
 from sglab.executor import AgentExecutor, load_replay
 
 
-def make(tmp_path, agent, *, ask=None, replay=None, tools=None) -> AgentExecutor:
+def make(tmp_path, agent, *, ask=None, replay=None, tools=None, **kw) -> AgentExecutor:
     tools = tools or FakeTools()
     return AgentExecutor.from_factory(
         FACTORY, config=AgentConfig(workdir=tmp_path / "ws"), request="메모에 태그를 추가해줘",
         log_dir=tmp_path / "log", ask=ask, progress=lambda msg: None, agent=agent, replay=replay,
-        gate_answers={"release_signoff": ["approved"]}, verify_fn=tools.verify, release_fn=tools.release,
+        gate_answers={"release_signoff": ["approved"]}, verify_fn=tools.verify, release_fn=tools.release, **kw,
     )
 
 

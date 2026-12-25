@@ -113,7 +113,7 @@ uv run sglab run <팩토리 루트> (--request "<요청>" | --request-file <파�
 ```
 
 요청 하나를 blueprint 끝까지 **실제 에이전트(Claude Code CLI)** 로 실행한다. **비용이 들고, 격리가 없어 사용자 계정 권한으로 돈다.**
-규칙은 [decisions.md](decisions.md) 의 D26~D40 이다.
+규칙은 [decisions.md](decisions.md) 의 D26~D42 이다.
 
 | 인자·옵션 | 뜻 |
 |---|---|
@@ -122,7 +122,11 @@ uv run sglab run <팩토리 루트> (--request "<요청>" | --request-file <파�
 | `--stage-timeout` | stage 한 번의 제한 시간(초, 기본 900). 넘으면 프로세스 트리를 종료하고 `agent-timeout` |
 | `--permission-mode` | `acceptEdits`(기본, 작업 폴더 편집 자동 허용) 또는 `plan`(읽기 전용으로 돌려 봄) |
 | `--model` | 에이전트 모델. 생략하면 CLI 기본값 |
-| `--max-steps` | 전체 방문 상한(기본 50). `spec → spec` 개정 루프를 끊는 유일한 장치다 |
+| `--max-steps` | 전체 방문 상한(기본 50). `spec → spec` 개정 루프를 끊는 장치다 |
+| `--max-cost` | 누적 비용 상한(달러, 기본 없음). 다음 호출 전에 상한에 닿으면 `cost-limit` 로 멈춘다. 이어하기에서 올릴 수 있다([D41](decisions.md#d41-운영-안전-비용-상한-재시도-verify-실패-상한-게이트-응답-시간)) |
+| `--retries` | `agent-error`·`agent-timeout` 을 다시 시도하는 횟수(기본 0, 재시도도 비용이 든다) |
+| `--max-verify-failures` | verify 가 이만큼 실패하면 `verify-failed` 로 멈춘다(기본 3) |
+| `--gate-timeout` | 터미널 게이트 응답을 기다리는 시간(초, 기본 무제한). 지나면 `gate-pending` 으로 멈춘다 |
 | `--log-dir` | 실행 기록 폴더(기본 `.sglab-run`, git 제외). 실행마다 `YYYYMMDD-HHMMSS/` 를 만든다 |
 | `--gate-answer` | 게이트 응답을 미리 지정(`schema_signoff=approved`). 반복 가능, 같은 게이트는 방문 순서대로 소비, 없거나 소진되면 사람에게 묻는다. 비대화형 실행에 쓴다. JSON 결과의 `gateAnswers` 에 남는다 |
 | `--resume` | 멈춘 실행을 이어한다(`기록폴더` 경로 또는 `latest`). 아래 "이어하기" 참고 |
@@ -173,11 +177,11 @@ uv run sglab runs [--log-dir .sglab-run] [--limit 20] [--format text|json]
 ```
 uv run sglab serve [--log-dir .sglab-run] [--port 8765]                 # 대시보드 + 읽기 전용 API
 uv run sglab serve --control [--factory factory] [--workdir workspace]   # + 웹에서 실행·게이트 응답·이어하기
-                   [--model ...] [--stage-timeout 900] [--max-steps 50]
+                   [--model ...] [--stage-timeout 900] [--max-steps 50] [--max-cost USD] [--retries N] [--max-verify-failures N]
 ```
 
 브라우저에서 `http://127.0.0.1:8765/` 를 연다([D39](decisions.md#d39-대시보드)). `--control` 이면 새 요청 입력, 게이트 응답, 이어하기 버튼이 생긴다([D40](decisions.md#d40-웹-ui와-실행-제어)).
-**에이전트가 사용자 계정 권한으로 작업 폴더에서 실행되고 비용이 든다**(격리 없음). 작업 폴더·팩토리·모델·타임아웃은 시작 인자로만 정하고 웹에서는 바꿀 수 없으며, 권한 모드는 항상 `acceptEdits` 이다. 한 번에 하나만 실행한다.
+**에이전트가 사용자 계정 권한으로 작업 폴더에서 실행되고 비용이 든다**(격리 없음). 작업 폴더·팩토리·모델·타임아웃은 시작 인자로만 정하고 웹에서는 바꿀 수 없으며, 권한 모드는 항상 `acceptEdits` 이다. 한 번에 하나만 실행하고 나머지는 대기열에서 기다린다([D42](decisions.md#d42-웹-요청-대기열), 서버를 다시 켜도 유지, 대시보드에서 취소). `serve --control` 의 `--max-cost`·`--retries`·`--max-verify-failures` 는 서버가 띄우는 모든 실행에 걸린다.
 
 `--control` 없이는 읽기 전용이라 POST 는 403 이다. JSON 으로 제어하려면 `POST /api/runs {"request": "..."}`, `/api/runs/<id>/gate {"answer": "approved"}`, `/api/runs/<id>/resume` 에 `X-Sglab-Token` 헤더가 필요하다(토큰은 대시보드의 폼에만 나온다).
 `run --run-id <이름>` 으로 기록 폴더 이름을 정할 수 있다(웹이 쓴다).
