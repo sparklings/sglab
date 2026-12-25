@@ -5,6 +5,7 @@
 ## [Unreleased]
 
 ### Added
+- `run --gate-answer 게이트=응답`: 게이트 응답을 미리 지정한다(반복 가능, 방문 순서대로 소비, 소진되면 사람에게 묻는다, 쓰이지 않으면 경고, 결과 JSON 에 `gateAnswers`). 비대화형 실행에서 stdin 파이프 대신 쓴다. 결정 D28.
 - 에이전트 실행: `sglab run <팩토리> --request "..."`. stage 마다 `claude -p` 를 실행해 blueprint 를 끝까지 진행한다. 분기는 에이전트가 고르고 게이트는 사람이 응답하며(`gate-pending`), 호출별 기록을 `.sglab-run/` 에 남긴다. 안전 장치는 `--restricted`, 역할별 도구, Bash 허용 목록, 작업 폴더 겹침 검사, stage 타임아웃이다. 결정 D26~D30.
 - `runtime.simulate` 가 선택적 `Executor` 를 받는다. 종료 상태 `agent-error`, `agent-timeout`, `agent-not-found`, `gate-pending` 추가. 에이전트 실행에서만 JSON 에 `run` 이 나타난다(기존 출력은 그대로).
 - 테스트: 가짜 claude(`tests/fixtures/fake_claude.py`)로 `agent.py`·`executor.py`·`run` CLI 를 시험한다(실제 호출 없음).

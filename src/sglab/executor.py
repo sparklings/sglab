@@ -52,6 +52,7 @@ class AgentExecutor:
         ask: Callable[[str], str] | None = None,
         progress: Callable[[str], None] | None = None,
         agent: AgentFn = call_agent,
+        gate_answers: dict[str, list[str]] | None = None,
     ):
         self.config = config
         self.request = request.strip()
@@ -62,6 +63,8 @@ class AgentExecutor:
         self.ask = ask or (lambda prompt: input(prompt))  # 호출 시점의 input 을 쓴다(테스트에서 바꿔 끼울 수 있게)
         self.say = progress or (lambda msg: print(msg, file=sys.stderr, flush=True))
         self.agent = agent
+        # 미리 지정한 게이트 응답(게이트 이름 -> 방문할 때마다 앞에서부터 하나씩 소비). 소진되면 사람에게 묻는다.
+        self._preset = {k: list(v) for k, v in (gate_answers or {}).items()}
         self.total_cost = 0.0
         self.calls = 0
 
@@ -111,8 +114,16 @@ class AgentExecutor:
             meta={"costUsd": result.cost_usd, "durationMs": result.duration_ms, "turns": result.turns, "denials": result.denials},
         )
 
+    def unused_gate_answers(self) -> dict[str, list[str]]:
+        """쓰이지 않은 사전 지정 응답(게이트 이름 오타를 알아채기 위해)."""
+        return {k: v for k, v in self._preset.items() if v}
+
     def gate(self, ctx: StageContext, name: str, gate: dict) -> str:
         self.say(f"\n[게이트 {name}] stage '{ctx.name}': {gate.get('prompt', '')}\n  기대하는 응답: {gate.get('outputs', '')}")
+        if self._preset.get(name):
+            answer = self._preset[name].pop(0)
+            self.say(f"  (미리 지정한 응답) {answer}")
+            return answer
         for _ in range(_GATE_RETRIES):
             try:
                 answer = self.ask("응답> ")

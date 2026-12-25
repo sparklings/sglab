@@ -33,6 +33,8 @@ class FakeAgent:
             key = "work:" + re.search(r"# 현재 단계: (\S+)", prompt).group(1)
         self.calls.append({"key": key, "prompt": prompt, "tools": tools, "schema": schema, "mode": permission_mode, "system": system_prompt})
         resp = self.script[key]
+        if isinstance(resp, list):
+            resp = resp.pop(0)
         if isinstance(resp, Exception):
             raise resp
         return AgentResult(text="", structured=resp, cost_usd=0.1, duration_ms=10, turns=1, denials=[], session_id="s")
@@ -41,10 +43,10 @@ class FakeAgent:
         return [c["key"] for c in self.calls]
 
 
-def make(tmp_path, agent, ask=None) -> AgentExecutor:
+def make(tmp_path, agent, ask=None, gate_answers=None, progress=None) -> AgentExecutor:
     return AgentExecutor.from_factory(
         FACTORY, config=AgentConfig(workdir=tmp_path / "ws"), request="메모에 태그를 추가해줘",
-        log_dir=tmp_path / "log", ask=ask, progress=lambda msg: None, agent=agent,
+        log_dir=tmp_path / "log", ask=ask, progress=progress or (lambda msg: None), agent=agent, gate_answers=gate_answers,
     )
 
 
@@ -158,6 +160,39 @@ class TestGates:
         assert "decide:spec" in agent.keys()
 
 
+class TestPresetGateAnswers:
+    """--gate-answer: 미리 지정한 응답을 사람에게 묻기 전에 쓴다."""
+
+    def test_preset_answer_skips_the_prompt(self, tmp_path):
+        agent = FakeAgent(TestGates.SPEC_FLOW)
+        said: list[str] = []
+        executor = make(tmp_path, agent, ask=lambda p: pytest.fail("묻지 않아야 한다"),
+                        gate_answers={"schema_signoff": ["approved"]}, progress=said.append)
+        trace = run(executor)
+        assert trace.status == "completed" and trace.steps[1].gates == {"schema_signoff": "approved"}
+        assert any("미리 지정한 응답" in m for m in said)  # 사람이 답한 것이 아님을 진행 출력에 남긴다
+        decide = next(c for c in agent.calls if c["key"] == "decide:spec")
+        assert "approved" in decide["prompt"]
+        assert executor.unused_gate_answers() == {}
+
+    def test_answers_are_consumed_in_order_then_fall_back_to_the_human(self, tmp_path):
+        # spec 을 두 번 방문한다: 첫 방문은 지정값(revise), 둘째 방문은 지정값이 소진되어 사람에게 묻는다.
+        script = {**TestGates.SPEC_FLOW, "decide:spec": [
+            {"next": "spec", "reason": "revise"}, {"next": "implement", "reason": "approved"}]}
+        asked: list[str] = []
+        executor = make(tmp_path, FakeAgent(script), ask=lambda p: asked.append(p) or "approved",
+                        gate_answers={"schema_signoff": ["revise"]})
+        trace = run(executor)
+        spec_steps = [s for s in trace.steps if s.stage == "spec"]
+        assert [s.gates["schema_signoff"] for s in spec_steps] == ["revise", "approved"]
+        assert asked == ["응답> "]  # 사람에게는 한 번만 물었다
+
+    def test_unused_answers_are_reported(self, tmp_path):
+        executor = make(tmp_path, FakeAgent(FULL), gate_answers={"no_such_gate": ["x"], "schema_signoff": ["approved"]})
+        run(executor)
+        assert executor.unused_gate_answers() == {"no_such_gate": ["x"], "schema_signoff": ["approved"]}
+
+
 class TestFailures:
     @pytest.mark.parametrize("status", ["agent-error", "agent-timeout", "agent-not-found"])
     def test_agent_failures_become_trace_status(self, tmp_path, status):
@@ -248,6 +283,27 @@ class TestCli:
     def test_limits_must_be_positive(self, tmp_path, stub, flag, value):
         log = stub(SHORT)
         assert main(cli(tmp_path, "--yes", flag, value)) == 2 and not log.exists()
+
+    def test_gate_answer_option_answers_without_a_terminal(self, tmp_path, stub, capsys):
+        script = {
+            "work:triage": {"structured": {"summary": "스키마 변경", "next": "spec"}},
+            "work:spec": {"structured": {"summary": "스펙", "openGates": ["schema_signoff"]}},
+            "decide:spec": {"structured": {"next": "implement", "reason": "승인"}},
+            "work:implement": {"structured": {"summary": "구현"}},
+            "work:review": {"structured": {"summary": "통과", "next": "handoff"}},
+            "work:handoff": {"structured": {"summary": "끝"}},
+        }
+        log = stub(script)
+        code = main(cli(tmp_path, "--yes", "--format", "json", "--gate-answer", "schema_signoff=approved=ok"))
+        out = json.loads(capsys.readouterr().out)
+        assert code == 0 and out["steps"][1]["gates"] == {"schema_signoff": "approved=ok"}  # 첫 '=' 에서만 나눈다
+        assert out["gateAnswers"] == {"schema_signoff": ["approved=ok"]}  # 사전 지정 사실을 결과에 남긴다
+        assert len(log.read_text(encoding="utf-8").splitlines()) == 6
+
+    @pytest.mark.parametrize("bad", ["schema_signoff", "=approved", "schema_signoff=  "])
+    def test_malformed_gate_answer_is_rejected(self, tmp_path, stub, bad):
+        log = stub(SHORT)
+        assert main(cli(tmp_path, "--yes", "--gate-answer", bad)) == 2 and not log.exists()
 
     def test_max_steps_stops_the_run(self, tmp_path, stub):
         log = stub(SHORT)

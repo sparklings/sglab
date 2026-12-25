@@ -109,7 +109,7 @@ start 에서 도달할 수 없는 stage: 없음
 ```
 uv run sglab run <팩토리 루트> (--request "<요청>" | --request-file <파일>) [--workdir workspace] [--stage-timeout 900]
                  [--permission-mode acceptEdits|plan] [--model <모델>] [--max-steps 50] [--log-dir .sglab-run]
-                 [--format text|json] [--yes]
+                 [--gate-answer 게이트=응답 ...] [--format text|json] [--yes]
 ```
 
 요청 하나를 blueprint 끝까지 **실제 에이전트(Claude Code CLI)** 로 실행한다. **비용이 들고, 격리가 없어 사용자 계정 권한으로 돈다.**
@@ -124,6 +124,7 @@ uv run sglab run <팩토리 루트> (--request "<요청>" | --request-file <파�
 | `--model` | 에이전트 모델. 생략하면 CLI 기본값 |
 | `--max-steps` | 전체 방문 상한(기본 50). `spec → spec` 개정 루프를 끊는 유일한 장치다 |
 | `--log-dir` | 실행 기록 폴더(기본 `.sglab-run`, git 제외). 실행마다 `YYYYMMDD-HHMMSS/` 를 만든다 |
+| `--gate-answer` | 게이트 응답을 미리 지정(`schema_signoff=approved`). 반복 가능, 같은 게이트는 방문 순서대로 소비, 없거나 소진되면 사람에게 묻는다. 비대화형 실행에 쓴다. JSON 결과의 `gateAnswers` 에 남는다 |
 | `--yes` | 실행 전 확인을 건너뛴다. 비대화형(파이프 등)에서는 필수 |
 
 동작:

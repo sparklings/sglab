@@ -116,6 +116,17 @@ def _confirm_run(args: argparse.Namespace, config: AgentConfig) -> bool:
     return input("계속할까요? [y/N] ").strip().lower() in ("y", "yes")
 
 
+def _parse_gate_answers(items: list[str]) -> dict[str, list[str]]:
+    """`--gate-answer 이름=응답` 목록을 게이트 이름별 응답 목록으로 만든다(같은 이름은 순서대로 소비)."""
+    answers: dict[str, list[str]] = {}
+    for item in items:
+        name, sep, value = item.partition("=")  # 첫 '=' 에서만 나눈다(응답에 '=' 가 들어갈 수 있다)
+        if not sep or not name.strip() or not value.strip():
+            raise ScenarioError(f"--gate-answer 는 '게이트이름=응답' 형식이어야 합니다: {item!r}")
+        answers.setdefault(name.strip(), []).append(value.strip())
+    return answers
+
+
 def _cmd_run(args: argparse.Namespace) -> int:
     try:
         request = args.request if args.request is not None else args.request_file.read_text(encoding="utf-8")
@@ -123,6 +134,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
             raise ScenarioError("요청이 비어 있습니다.")
         if args.max_steps < 1 or args.stage_timeout < 1:
             raise ScenarioError("--max-steps 와 --stage-timeout 은 1 이상의 정수여야 합니다.")
+        gate_answers = _parse_gate_answers(args.gate_answer)
         workdir = check_workdir(args.workdir, args.root)
         load_blueprint(args.root)  # 검증 오류가 있는 팩토리는 확인을 묻기 전에 거부한다
         config = AgentConfig(
@@ -133,12 +145,16 @@ def _cmd_run(args: argparse.Namespace) -> int:
             print("취소했습니다.", file=sys.stderr)
             return 2
         log_dir = args.log_dir / datetime.now().strftime("%Y%m%d-%H%M%S")
-        executor = AgentExecutor.from_factory(args.root, config=config, request=request, log_dir=log_dir)
+        executor = AgentExecutor.from_factory(args.root, config=config, request=request, log_dir=log_dir, gate_answers=gate_answers)
         trace = simulate(args.root, Scenario(max_steps=args.max_steps), executor)
     except (ScenarioError, FileNotFoundError, OSError) as err:
         print(f"실행하지 못했습니다: {err}", file=sys.stderr)
         return 2
     payload = {"root": str(args.root.resolve()), "logDir": str(log_dir.resolve()), "request": request.strip(), **trace.to_dict()}
+    if gate_answers:
+        payload["gateAnswers"] = gate_answers  # 사람이 아니라 미리 지정한 응답이 있었음을 결과에 남긴다
+    for name, left in executor.unused_gate_answers().items():
+        print(f"경고: 게이트 '{name}' 의 미리 지정한 응답 {len(left)}개를 쓰지 않았습니다(이름 오타?).", file=sys.stderr)
     log_dir.mkdir(parents=True, exist_ok=True)
     (log_dir / "run.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
     if args.format == "json":
@@ -182,6 +198,8 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--max-steps", type=int, default=DEFAULT_MAX_STEPS, help=f"전체 방문 상한(기본 {DEFAULT_MAX_STEPS})")
     r.add_argument("--log-dir", type=Path, default=Path(".sglab-run"), help="실행 기록 폴더(기본 .sglab-run, git 제외)")
     r.add_argument("--format", choices=["text", "json"], default="text", help="출력 형식")
+    r.add_argument("--gate-answer", action="append", default=[], metavar="게이트=응답",
+                   help="게이트 응답을 미리 지정한다(반복 가능, 같은 게이트는 방문 순서대로 소비, 없으면 사람에게 묻는다)")
     r.add_argument("--yes", action="store_true", help="실행 전 확인 질문을 건너뛴다")
     r.set_defaults(func=_cmd_run)
     return parser
