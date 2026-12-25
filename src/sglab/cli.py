@@ -19,6 +19,7 @@ from pathlib import Path
 from .agent import DEFAULT_TIMEOUT_S, AgentConfig
 from .executor import AgentExecutor, check_workdir, load_replay
 from .explore import DEFAULT_LIMIT, explore
+from .runs import format_runs, list_runs
 from .runtime import DEFAULT_MAX_STEPS, POLICIES, Scenario, ScenarioError, load_blueprint, simulate
 from .validate import validate_factory
 
@@ -230,6 +231,17 @@ def _cmd_run(args: argparse.Namespace) -> int:
     return 0 if trace.status == "completed" else 1
 
 
+def _cmd_runs(args: argparse.Namespace) -> int:
+    runs = list_runs(args.log_dir, args.limit)
+    if args.format == "json":
+        print(json.dumps([r.to_dict() for r in runs], ensure_ascii=False, indent=2))
+    elif runs:
+        print(format_runs(runs))
+    else:
+        print(f"실행 기록이 없습니다({args.log_dir.resolve()}).")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="sglab", description="Open Factory Spec v0.2.0 학습용 검증기")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -269,6 +281,11 @@ def build_parser() -> argparse.ArgumentParser:
                    help="중단된 실행을 이어한다. 기록된 결과는 다시 실행하지 않는다(요청·작업 폴더·모델은 처음 값, --max-steps 는 새로 지정)")
     r.add_argument("--yes", action="store_true", help="실행 전 확인 질문을 건너뛴다")
     r.set_defaults(func=_cmd_run)
+    u = sub.add_parser("runs", help="실행 기록(.sglab-run)을 요약해 보여 준다(경로·비용·루프·검토 결과·상태)")
+    u.add_argument("--log-dir", type=Path, default=Path(".sglab-run"), help="실행 기록 폴더(기본 .sglab-run)")
+    u.add_argument("--limit", type=int, default=20, help="보여 줄 최근 실행 수(기본 20)")
+    u.add_argument("--format", choices=["text", "json"], default="text", help="출력 형식")
+    u.set_defaults(func=_cmd_runs)
     return parser
 
 

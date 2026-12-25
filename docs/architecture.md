@@ -39,7 +39,7 @@ sglab simulate / explore <루트>
 
 세 가지 모두 **검증을 통과한 팩토리만** 다룬다. `simulate`·`explore` 는 에이전트를 실행하지 않고, `extends`(공유 blueprint)는 내려받지 않으므로 `unsupported` 로 멈춘다.
 실행 의미(전이 선택, 게이트, 상한, 중첩 scope, 정책, 탐색)는 [decisions.md](decisions.md) 의 D19~D25 다.
-`sglab run` 은 `runtime.simulate` 에 `Executor`(`executor.AgentExecutor`)를 꽂아 쓴다. 시나리오 대신 에이전트가 분기를 고르고 사람이 게이트에 응답하며, `agent.call_agent` 가 `claude -p` 를 한 번 실행한다. 규칙은 D26~D32 이다.
+`sglab run` 은 `runtime.simulate` 에 `Executor`(`executor.AgentExecutor`)를 꽂아 쓴다. 시나리오 대신 에이전트가 분기를 고르고 사람이 게이트에 응답하며, `agent.call_agent` 가 `claude -p` 를 한 번 실행한다. 규칙은 D26~D33 이다.
 
 ## 모듈별 책임
 
@@ -55,6 +55,7 @@ sglab simulate / explore <루트>
 | `explore.py` | 탐색 모드. blueprint 를 상태 그래프로 보고 모든 완료 경로, 순환(SCC), 막다른 stage, 도달 불가 stage 를 분석한다 | `when` 의 참거짓 판단, 공유 blueprint(`extends`) 해석 |
 | `runtime.py` | 미니 런타임. 검증을 통과한 팩토리의 blueprint 를 시나리오대로 따라가며 방문 기록(`Trace`)을 만든다 | 공유 blueprint(`extends`) 해석. 에이전트는 `executor` 를 받았을 때만 실행 |
 | `agent.py` | `claude -p` 한 번 호출: 명령 구성(안전 플래그, 역할별 도구, 허용 목록), 타임아웃과 프로세스 트리 종료, 출력 파싱 | 프롬프트 내용, blueprint 해석 |
+| `runs.py` | `sglab runs`: 실행 기록 폴더를 읽어 실행별 상태·비용·경로·루프·검토 결과를 요약(읽기 전용) | 기록 쓰기, 실행 |
 | `executor.py` | `AgentExecutor`: 프롬프트·스키마 구성, 게이트 응답(사전 지정 포함), decide 호출, 호출·게이트 응답 기록과 이어하기용 재생(`load_replay`), 작업 폴더 검사 | 프로세스 실행(agent.py), 순회(runtime.py) |
 | `diagnostics.py` | `Diagnostic`(심각도, 코드, 메시지, 파일, 위치, SPEC 절)과 `OfsParseError` | |
 | `cli.py`, `__main__.py` | 명령줄. 콘솔 출력을 UTF-8 로 맞춘다 | |
@@ -107,6 +108,7 @@ OFS 스키마에는 `$id` 가 없고 상대 `$ref` 를 쓴다. `schema_validate.
 | `tests/test_cascade.py` | 파싱 실패가 연쇄 오류를 만들지 않음 |
 | `tests/test_cli.py` | 출력, 종료 코드, JSON |
 | `tests/test_explore.py` | 탐색 모드(경로 열거, 순환, 막다른 stage, 중첩 scope, `explore` CLI) |
+| `tests/test_runs.py` | 실행 기록 요약(`runs`, 중단된 기록, 이어하기 비용) |
 | `tests/test_runtime.py` | 미니 런타임(시나리오, 전이·게이트·상한, 중첩 scope, `simulate` CLI) |
 | `tests/test_agent.py` | `claude -p` 명령 구성과 호출(가짜 claude `tests/fixtures/fake_claude.py`) |
 | `tests/test_resume.py` | 이어하기(`run --resume`, 기록 재생, `meta.json`, 팩토리 지문, Ctrl+C) |

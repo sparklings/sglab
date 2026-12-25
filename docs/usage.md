@@ -113,7 +113,7 @@ uv run sglab run <팩토리 루트> (--request "<요청>" | --request-file <파�
 ```
 
 요청 하나를 blueprint 끝까지 **실제 에이전트(Claude Code CLI)** 로 실행한다. **비용이 들고, 격리가 없어 사용자 계정 권한으로 돈다.**
-규칙은 [decisions.md](decisions.md) 의 D26~D32 이다.
+규칙은 [decisions.md](decisions.md) 의 D26~D33 이다.
 
 | 인자·옵션 | 뜻 |
 |---|---|
@@ -150,6 +150,14 @@ uv run sglab run factory --resume latest --gate-answer schema_signoff=approved -
 - 결과의 `run` 에는 누적 비용(`totalCostUsd`)과 함께 `replayedCalls`, `newCostUsd`(이번에 새로 쓴 비용)가 붙는다.
 
 알아 둘 것: 먼저 `--max-steps 1 --model claude-haiku-5-5` 로 작게 시험해 본다. 작업 폴더 안의 파일은 에이전트가 지울 수도 있다(`acceptEdits`).
+
+## runs: 실행 기록 요약
+
+```
+uv run sglab runs [--log-dir .sglab-run] [--limit 20] [--format text|json]
+```
+
+`run` 이 남긴 기록 폴더를 읽어 실행마다 상태, 비용, 호출 수, 방문 경로, 루프 수, 검토 결과(`review` 를 떠날 때 고른 대상), 요청을 한눈에 보여 준다([D33](decisions.md#d33-실행-기록-요약sglab-runs)). 파일은 읽기만 한다. 끝까지 가지 못한 실행은 상태가 `incomplete` 이고 로그 파일로 짐작한 값을 보인다. `--format json` 의 키는 `id`, `logDir`, `request`, `status`, `path`, `loops`, `verdicts`, `calls`, `cost`, `replayed`, `newCost`, `startedAt`, `model` 이다.
 
 ## simulate·explore 의 JSON 출력
 
