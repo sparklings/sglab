@@ -19,7 +19,7 @@ from pathlib import Path
 from .agent import DEFAULT_TIMEOUT_S, AgentConfig
 from .executor import AgentExecutor, check_workdir, load_replay
 from .explore import DEFAULT_LIMIT, explore
-from .runs import format_runs, list_runs
+from .runs import format_runs, list_runs, plan_prune, prune
 from .runtime import DEFAULT_MAX_STEPS, POLICIES, Scenario, ScenarioError, load_blueprint, simulate
 from .validate import validate_factory
 
@@ -231,7 +231,31 @@ def _cmd_run(args: argparse.Namespace) -> int:
     return 0 if trace.status == "completed" else 1
 
 
+def _cmd_runs_prune(args: argparse.Namespace) -> int:
+    if args.keep is None:
+        print("--prune 에는 --keep N(남길 최근 실행 수)이 필요합니다.", file=sys.stderr)
+        return 2
+    try:
+        targets = plan_prune(args.log_dir, args.keep, args.include_incomplete)
+    except ValueError as err:
+        print(str(err), file=sys.stderr)
+        return 2
+    if not targets:
+        print("지울 기록이 없습니다.")
+        return 0
+    print(f"지울 기록 {len(targets)}개(최근 {args.keep}개와, --include-incomplete 가 없으면 이어할 수 있는 기록은 남김):")
+    for r in targets:
+        print(f"  {r.id}  {r.status}  ${r.cost:.4f}")
+    if not args.yes:
+        print("지우려면 --yes 를 붙여 다시 실행하세요(되돌릴 수 없습니다).")
+        return 0
+    print(f"{prune(args.log_dir, targets)}개를 지웠습니다.")
+    return 0
+
+
 def _cmd_runs(args: argparse.Namespace) -> int:
+    if args.prune:
+        return _cmd_runs_prune(args)
     runs = list_runs(args.log_dir, args.limit)
     if args.format == "json":
         print(json.dumps([r.to_dict() for r in runs], ensure_ascii=False, indent=2))
@@ -285,6 +309,10 @@ def build_parser() -> argparse.ArgumentParser:
     u.add_argument("--log-dir", type=Path, default=Path(".sglab-run"), help="실행 기록 폴더(기본 .sglab-run)")
     u.add_argument("--limit", type=int, default=20, help="보여 줄 최근 실행 수(기본 20)")
     u.add_argument("--format", choices=["text", "json"], default="text", help="출력 형식")
+    u.add_argument("--prune", action="store_true", help="오래된 기록을 지운다(--keep 필요, --yes 가 없으면 목록만 보임)")
+    u.add_argument("--keep", type=int, help="--prune 때 남길 최근 실행 수(1 이상)")
+    u.add_argument("--include-incomplete", action="store_true", help="--prune 때 끝나지 않은(이어할 수 있는) 기록도 지운다")
+    u.add_argument("--yes", action="store_true", help="--prune 을 실제로 실행한다")
     u.set_defaults(func=_cmd_runs)
     return parser
 

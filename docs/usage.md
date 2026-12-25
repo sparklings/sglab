@@ -113,7 +113,7 @@ uv run sglab run <팩토리 루트> (--request "<요청>" | --request-file <파�
 ```
 
 요청 하나를 blueprint 끝까지 **실제 에이전트(Claude Code CLI)** 로 실행한다. **비용이 들고, 격리가 없어 사용자 계정 권한으로 돈다.**
-규칙은 [decisions.md](decisions.md) 의 D26~D34 이다.
+규칙은 [decisions.md](decisions.md) 의 D26~D35 이다.
 
 | 인자·옵션 | 뜻 |
 |---|---|
@@ -158,6 +158,10 @@ uv run sglab runs [--log-dir .sglab-run] [--limit 20] [--format text|json]
 ```
 
 `run` 이 남긴 기록 폴더를 읽어 실행마다 상태, 비용, 호출 수, 방문 경로, 루프 수, 검토 결과(`review` 를 떠날 때 고른 대상), 요청을 한눈에 보여 준다([D33](decisions.md#d33-실행-기록-요약sglab-runs)). 파일은 읽기만 한다. 끝까지 가지 못한 실행은 상태가 `incomplete` 이고 로그 파일로 짐작한 값을 보인다. `--format json` 의 키는 `id`, `logDir`, `request`, `status`, `path`, `loops`, `verdicts`, `calls`, `cost`, `replayed`, `newCost`, `startedAt`, `model` 이다.
+
+기록 정리: `uv run sglab runs --prune --keep 5` 는 최근 5개를 뺀 지울 후보만 보여 주고, `--yes` 를 붙여야 지운다. 끝나지 않은(이어할 수 있는) 기록은 `--include-incomplete` 가 없으면 남긴다([D35](decisions.md#d35-결과물-점검-도구와-기록-정리)).
+
+결과물 점검(서버를 띄우지 않는다): `uv run --project workspace python tools/probe_deliverable.py workspace`. 500 이나 예외가 있으면 종료 코드 1.
 
 ## simulate·explore 의 JSON 출력
 

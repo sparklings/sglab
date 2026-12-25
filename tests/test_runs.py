@@ -85,3 +85,42 @@ class TestCli:
     def test_empty_folder_says_so_and_exits_zero(self, tmp_path, capsys):
         assert main(["runs", "--log-dir", str(tmp_path / "none")]) == 0
         assert "기록이 없습니다" in capsys.readouterr().out
+
+
+class TestPrune:
+    def _make(self, tmp_path, n=5):
+        for i in range(n):
+            write_run(tmp_path, f"2026122{i}-000000", steps=LOOP, total=0)
+
+    def test_plan_keeps_newest_and_selects_older_finished_runs(self, tmp_path):
+        from sglab.runs import plan_prune
+        self._make(tmp_path)
+        assert [s.id for s in plan_prune(tmp_path, keep=2)] == ["20261222-000000", "20261221-000000", "20261220-000000"]
+
+    def test_incomplete_runs_are_kept_because_they_can_be_resumed(self, tmp_path):
+        from sglab.runs import plan_prune
+        self._make(tmp_path, 3)
+        write_run(tmp_path, "20261219-000000", logs=[("triage", "work", 0.1)])  # run.json 없음
+        assert "20261219-000000" not in [s.id for s in plan_prune(tmp_path, keep=1)]
+        assert "20261219-000000" in [s.id for s in plan_prune(tmp_path, keep=1, include_incomplete=True)]
+
+    def test_keep_must_be_at_least_one(self, tmp_path):
+        import pytest
+        from sglab.runs import plan_prune
+        with pytest.raises(ValueError):
+            plan_prune(tmp_path, keep=0)
+
+    def test_cli_without_yes_only_lists(self, tmp_path, capsys):
+        self._make(tmp_path)
+        assert main(["runs", "--log-dir", str(tmp_path), "--prune", "--keep", "2"]) == 0
+        assert "3개" in capsys.readouterr().out
+        assert len(list(tmp_path.iterdir())) == 5
+
+    def test_cli_with_yes_deletes_only_selected_folders(self, tmp_path, capsys):
+        self._make(tmp_path)
+        (tmp_path / "stray").mkdir()  # meta.json 이 없는 폴더는 건드리지 않는다
+        assert main(["runs", "--log-dir", str(tmp_path), "--prune", "--keep", "2", "--yes"]) == 0
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["20261223-000000", "20261224-000000", "stray"]
+
+    def test_prune_needs_keep(self, tmp_path, capsys):
+        assert main(["runs", "--log-dir", str(tmp_path), "--prune"]) == 2

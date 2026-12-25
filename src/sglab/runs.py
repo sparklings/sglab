@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -98,3 +99,24 @@ def format_runs(runs: list[RunSummary]) -> str:
             lines.append(f"    검토 결과: {' → '.join(r.verdicts)}")
         lines.append(f"    요청: {req}")
     return "\n".join(lines)
+
+
+def plan_prune(log_dir: Path, keep: int, include_incomplete: bool = False) -> list[RunSummary]:
+    """최신 `keep` 개를 빼고 지울 후보를 돌려준다. 끝까지 가지 못한(이어할 수 있는) 기록은 기본으로 남긴다."""
+    if keep < 1:
+        raise ValueError("keep 은 1 이상이어야 합니다(가장 최근 실행은 지우지 않는다)")
+    older = list_runs(log_dir)[keep:]
+    return [r for r in older if include_incomplete or r.status != "incomplete"]
+
+
+def prune(log_dir: Path, runs: list[RunSummary]) -> int:
+    """후보 기록 폴더를 지운다. `log_dir` 바로 아래이고 `meta.json` 이 있는 폴더만 지운다."""
+    root = log_dir.resolve()
+    done = 0
+    for r in runs:
+        target = Path(r.log_dir)
+        if target.parent != root or not (target / "meta.json").is_file():
+            continue
+        shutil.rmtree(target)
+        done += 1
+    return done
