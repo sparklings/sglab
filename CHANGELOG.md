@@ -22,6 +22,14 @@
 - `runtime.simulate` 가 선택적 `Executor` 를 받는다. 종료 상태 `agent-error`, `agent-timeout`, `agent-not-found`, `gate-pending` 추가. 에이전트 실행에서만 JSON 에 `run` 이 나타난다(기존 출력은 그대로).
 - 테스트: 가짜 claude(`tests/fixtures/fake_claude.py`)로 `agent.py`·`executor.py`·`run` CLI 를 시험한다(실제 호출 없음).
 
+### Notes — 현황 (2026-12-25)
+- **저장소:** 원격 `origin` = https://github.com/sparklings/sglab. 모든 commit·push 는 `develop` 에서 하고, 릴리즈 브랜치(main/master)에는 릴리즈된 버전만 담는다(AGENTS.md). 릴리즈 브랜치는 아직 원격에 없다.
+- **완료:** S1~S5, S7, N1(격리하지 않음 D43, 결과물 미리보기 D44). 결정은 D1~D44, 테스트 454 통과·1 skip, `validate factory`·`templates/memo-app` 진단 0건.
+- **실측:** 실제 에이전트 전체 경로를 CLI($0.089, 10호출)와 웹 UI($0.059, 8호출)로 확인했다. 모두 haiku 모델, 메모 앱 계열 결과물이다.
+- **층별 성숙도(요약, 자세한 표는 `todo.md`):** 팩토리 정의 높음 · 관측·기록 중간~높음 · 오케스트레이션 중간~높음 · 산출물 테스트·대시보드 중간 · 릴리즈·웹 UI·다중 요청·운영·산출물 실행 낮음~중간 · 실행 환경은 의도적으로 낮음 · **일반화(다른 앱 종류·모델)가 가장 낮다.**
+- **검토하고 보류한 것:** 코딩 에이전트 병렬화(브랜치·worktree 분리, PR, foreman merge). git 분리는 파일 충돌만 격리하고 권한·자원·의미 충돌은 해결하지 못하며, 요청 1건이 약 $0.06 에 몇 분이라 지금은 이득이 작다고 판단해 보류했다. 직렬 PR 흐름(브랜치 → PR → 도구 merge)은 별도 후보로 남겼다.
+- **다음 작업:** 사용자가 개인 학습을 더 한 뒤 다시 시작한다. 후보는 `todo.md` N2(중단과 복구)·N3(일반화 검증)이며, 실제로 원하는 결과물을 팩토리에 넣어 본 뒤 막힌 것부터 고른다.
+
 ### Changed
 - 운영 팩토리: `implement.md` 에 경계 입력 규칙(정수 id 범위 제한→404, 입력 검증→400, 경계 테스트)을 추가했다. 큰 id 로 500 이 나는 결과물이 5/6 → 0/4. `handoff` 는 서버 실행 확인을 "사람이 확인할 것" 으로 넘기고 리뷰어는 이를 필수·권장으로 삼지 않는다. 결정 D34.
 - 운영 팩토리 `factory/factory.yaml` 의 review 전이 조건 문구를 `stages/review.md` 의 필수/권장 기준에 맞췄다(필수 수정 항목이 있으면 implement, 없으면 handoff). A/B 반복 실행에서 왕복 2/3 → 0/3, 평균 비용 $0.067 → $0.047(표본 3, 유의하지 않음). 결정 D32.
