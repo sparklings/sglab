@@ -36,6 +36,11 @@ uv run python tools/materialize_broken.py   # tests/fixtures/broken 재생성
 - **샘플 변경 시:** `templates/memo-app` 을 고치면 `tools/materialize_broken.py` 를 다시 실행한다.
 - 비밀 값은 어떤 파일에도 쓰지 않는다(OFS 는 비밀의 **이름**만 적는다).
 
+## 브랜치·원격
+
+- 원격 `origin` = https://github.com/sparklings/sglab
+- **모든 commit·push 는 `develop` 에서 한다.** 릴리즈 브랜치(main/master)에는 릴리즈된 버전만 담으며, 거기로 합치거나 push 하기 전에는 사용자에게 먼저 묻는다.
+
 ## 환경 주의
 
 - Windows 네이티브, 격리 없음. 프로젝트 폴더는 `C:\Cloud Files\sglab` 이다(OneDrive 밖).
