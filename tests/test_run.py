@@ -83,7 +83,8 @@ class TestFlow:
         agent = FakeAgent(FULL)
         run(make(tmp_path, agent))
         tools = {c["key"]: c["tools"] for c in agent.calls}
-        assert tools["work:triage"] == READ_TOOLS and tools["work:review"] == READ_TOOLS
+        assert tools["work:triage"] == READ_TOOLS
+        assert "Bash" in tools["work:review"] and "Edit" not in tools["work:review"] and "Write" not in tools["work:review"]
         assert "Bash" in tools["work:implement"] and "Edit" in tools["work:implement"]
         assert "Bash" not in tools["work:handoff"]
 
@@ -101,6 +102,10 @@ class TestFlow:
         system = {c["key"]: c["system"] for c in agent.calls}
         assert "uv run pytest" in system["work:implement"] and "&&" in system["work:implement"]
         assert "uv run pytest" not in system["work:triage"]
+        # 리뷰어는 테스트 실행만 허용되고(uv sync 없음), 고치지 않는다는 규칙을 듣는다.
+        assert "uv run pytest" in system["work:review"] and "uv sync" not in system["work:review"]
+        assert "고치지 않는다" in system["work:review"] and "고치지 않는다" not in system["work:implement"]
+        assert "uv sync" in system["work:implement"]
 
     def test_logs_are_written_per_call(self, tmp_path):
         run(make(tmp_path, FakeAgent(FULL)))

@@ -1,4 +1,4 @@
-"""Claude Code CLI 를 비대화형으로 한 번 호출한다. (docs/decisions.md D26~D29)
+"""Claude Code CLI 를 비대화형으로 한 번 호출한다. (docs/decisions.md D26~D29, D32)
 
 안전장치는 **CLI 의 강제 수단**으로 건다(실증한 동작, 2.1.302 기준).
 - `--restricted`: 파일 도구를 작업 폴더로 가두고, 코드를 실행하는 도구는 `--tools` 에 이름을 적어야만 쓸 수 있다.
@@ -26,9 +26,12 @@ READ_TOOLS = ("Read", "Grep", "Glob")
 ROLE_TOOLS: dict[str, tuple[str, ...]] = {
     "implement": (*READ_TOOLS, "Edit", "Write", "Bash"),
     "spec": (*READ_TOOLS, "Edit", "Write"),
+    # 리뷰어는 구현자의 보고를 믿지 않고 테스트를 직접 돌려 본다. 편집 도구는 없다(D32).
+    "review": (*READ_TOOLS, "Bash"),
 }
-# Bash 는 implement 에서만 켜고, 그중에서도 테스트 실행과 의존성 설치만 허용한다. 그 밖의 명령은 자동 거부된다.
+# Bash 는 implement(테스트 실행과 의존성 설치)와 review(테스트 실행만)에서 켠다. 그 밖의 명령은 자동 거부된다.
 DEFAULT_BASH_ALLOW = ("Bash(uv run pytest*)", "Bash(uv sync*)")
+_TEST_ONLY_PREFIX = "Bash(uv run pytest"
 _MAX_SYSTEM_PROMPT = 24_000  # Windows 명령줄 길이 한도(약 32k)에 여유를 둔다
 
 
@@ -42,6 +45,30 @@ class AgentError(Exception):
 
 def tools_for_role(role: str | None) -> tuple[str, ...]:
     return ROLE_TOOLS.get(role or "", READ_TOOLS)
+
+
+def _can_edit(tools: tuple[str, ...]) -> bool:
+    return "Edit" in tools or "Write" in tools
+
+
+def bash_allow_for(cfg: AgentConfig, tools: tuple[str, ...]) -> tuple[str, ...]:
+    """이 도구 구성에서 허용하는 셸 명령. 편집 도구가 없는 역할(리뷰어)은 테스트 실행만 허용한다(`uv sync` 는 환경을 바꾼다)."""
+    if "Bash" not in tools:
+        return ()
+    if _can_edit(tools):
+        return cfg.bash_allow
+    return tuple(p for p in cfg.bash_allow if p.startswith(_TEST_ONLY_PREFIX))
+
+
+def permission_mode_for(cfg: AgentConfig, tools: tuple[str, ...]) -> str | None:
+    """역할이 요구하는 권한 모드. 편집 도구 없이 셸만 쓰는 역할은 `dontAsk`(허용 목록 밖은 전부 거부).
+
+    `acceptEdits` 는 작업 폴더 안의 파일 명령(mkdir, rm 등)을 허용 목록과 무관하게 승인하므로, 고치지 않아야 할 역할에는 맞지 않는다.
+    사용자가 `plan` 을 골랐으면 그대로 둔다(None). 그 밖의 역할도 설정된 모드를 쓴다(None).
+    """
+    if "Bash" in tools and not _can_edit(tools) and cfg.permission_mode != "plan":
+        return "dontAsk"
+    return None
 
 
 @dataclass
@@ -75,15 +102,16 @@ def build_command(
         exe, *cfg.command[1:],
         "-p", "--output-format", "json", "--no-session-persistence",
         "--restricted", "--permission-prompts", "none",
-        "--permission-mode", permission_mode or cfg.permission_mode,
+        "--permission-mode", permission_mode or permission_mode_for(cfg, tools) or cfg.permission_mode,
         "--json-schema", json.dumps(schema, ensure_ascii=False),
     ]
     if cfg.model:
         cmd += ["--model", cfg.model]
     if system_prompt:
         cmd += ["--append-system-prompt", system_prompt]
-    if "Bash" in tools and cfg.bash_allow:
-        cmd += ["--allowedTools", *cfg.bash_allow]
+    allow = bash_allow_for(cfg, tools)
+    if allow:
+        cmd += ["--allowedTools", *allow]
     cmd += ["--tools", *tools]  # 가변 인자이므로 마지막에 둔다
     return cmd
 

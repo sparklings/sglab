@@ -113,7 +113,7 @@ uv run sglab run <팩토리 루트> (--request "<요청>" | --request-file <파�
 ```
 
 요청 하나를 blueprint 끝까지 **실제 에이전트(Claude Code CLI)** 로 실행한다. **비용이 들고, 격리가 없어 사용자 계정 권한으로 돈다.**
-규칙은 [decisions.md](decisions.md) 의 D26~D31 이다.
+규칙은 [decisions.md](decisions.md) 의 D26~D32 이다.
 
 | 인자·옵션 | 뜻 |
 |---|---|
@@ -131,7 +131,7 @@ uv run sglab run <팩토리 루트> (--request "<요청>" | --request-file <파�
 동작:
 
 - 시작 전에 팩토리·작업 폴더·권한 모드·한도(비용 상한 없음)를 보여 주고 `[y/N]` 을 묻는다.
-- stage 마다 `claude -p` 를 한 번 실행한다. worker 역할별로 도구가 다르다(implement: 편집 + `uv run pytest*`·`uv sync*`, spec: 편집, 그 외 읽기 전용).
+- stage 마다 `claude -p` 를 한 번 실행한다. worker 역할별로 도구가 다르다(implement: 편집 + `uv run pytest*`·`uv sync*`, spec: 편집, review: 읽기 + `uv run pytest*` 만([D32](decisions.md#d32-리뷰어의-테스트-실행과-수정-요청-기준)), 그 외 읽기 전용).
 - 분기는 에이전트가 고른다. 게이트는 터미널에서 `응답>` 으로 묻고, 입력이 없으면 `gate-pending` 으로 멈춘다.
 - 진행 상황과 호출별 비용은 stderr, 결과 경로와 총 비용은 stdout 에 나온다. 호출별 프롬프트·응답·거부된 도구 호출은 기록 폴더의 `NN-<stage>-<work|decide>.json`, 전체 결과는 `run.json` 이다.
 - 종료 상태: `completed` 외에 `agent-error`, `agent-timeout`, `agent-not-found`, `gate-pending`, `invalid-choice`, `max-steps` 등. 종료 코드는 `completed` 만 0, 그 밖의 종료는 1, 입력 오류는 2, Ctrl+C 로 끊으면 130.

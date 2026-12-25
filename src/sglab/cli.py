@@ -106,7 +106,7 @@ def _confirm_run(args: argparse.Namespace, config: AgentConfig, resume_dir: Path
         f"{resume}"
         f"  팩토리:      {args.root.resolve()}\n"
         f"  작업 폴더:   {config.workdir}  (파일 도구는 이 폴더 밖을 읽거나 쓸 수 없다)\n"
-        f"  권한 모드:   {config.permission_mode}  (도구는 worker 역할별로 제한, Bash 는 implement 의 pytest·uv sync 만)\n"
+        f"  권한 모드:   {config.permission_mode}  (도구는 worker 역할별로 제한, Bash 는 implement 의 pytest·uv sync 와 review 의 pytest 만)\n"
         f"  제한:        stage 당 {config.timeout_s}초, 전체 방문 {args.max_steps}회, 비용 상한 없음\n"
         f"  기록:        {args.log_dir.resolve()}",
         file=sys.stderr,

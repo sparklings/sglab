@@ -13,8 +13,10 @@ from sglab.agent import (
     READ_TOOLS,
     AgentConfig,
     AgentError,
+    bash_allow_for,
     build_command,
     call_agent,
+    permission_mode_for,
     tools_for_role,
 )
 
@@ -56,9 +58,38 @@ class TestRoleTools:
         tools = tools_for_role("spec")
         assert "Write" in tools and "Bash" not in tools
 
-    @pytest.mark.parametrize("role", ["triage", "review", "foreman", "unknown", None])
+    @pytest.mark.parametrize("role", ["triage", "foreman", "unknown", None])
     def test_everyone_else_is_read_only(self, role):
         assert tools_for_role(role) == READ_TOOLS
+
+    def test_reviewer_can_run_commands_but_cannot_edit(self):
+        # 리뷰어는 테스트를 직접 돌려 구현자의 보고를 검증한다. 파일 편집 도구는 여전히 없다(D29).
+        tools = tools_for_role("review")
+        assert tools == (*READ_TOOLS, "Bash") and not {"Edit", "Write"} & set(tools)
+
+
+class TestBashPolicy:
+    def test_editing_roles_get_the_full_allowlist(self, tmp_path):
+        assert bash_allow_for(config(tmp_path), tools_for_role("implement")) == DEFAULT_BASH_ALLOW
+
+    def test_non_editing_roles_may_only_run_tests(self, tmp_path):
+        allow = bash_allow_for(config(tmp_path), tools_for_role("review"))
+        assert allow == ("Bash(uv run pytest*)",)  # uv sync 는 환경을 바꾸므로 리뷰어에게 주지 않는다
+
+    def test_no_bash_no_allowlist(self, tmp_path):
+        assert bash_allow_for(config(tmp_path), READ_TOOLS) == ()
+
+    def test_non_editing_bash_runs_in_dont_ask_mode(self, tmp_path):
+        # acceptEdits 는 작업 폴더 안의 파일 명령(mkdir 등)을 허용 목록과 무관하게 승인한다. dontAsk 는 목록 밖을 모두 거부한다.
+        assert permission_mode_for(config(tmp_path), tools_for_role("review")) == "dontAsk"
+
+    def test_other_roles_keep_the_configured_mode(self, tmp_path):
+        cfg = config(tmp_path)
+        assert permission_mode_for(cfg, tools_for_role("implement")) is None
+        assert permission_mode_for(cfg, READ_TOOLS) is None
+
+    def test_plan_mode_chosen_by_the_user_is_kept_for_reviewers(self, tmp_path):
+        assert permission_mode_for(config(tmp_path, permission_mode="plan"), tools_for_role("review")) is None
 
 
 class TestBuildCommand:
@@ -78,7 +109,7 @@ class TestBuildCommand:
     def test_bash_allowlist_only_when_bash_is_a_tool(self, tmp_path):
         without = build_command(config(tmp_path), tools=READ_TOOLS, schema=SCHEMA)
         assert "--allowedTools" not in without
-        with_bash = build_command(config(tmp_path), tools=("Read", "Bash"), schema=SCHEMA)
+        with_bash = build_command(config(tmp_path), tools=tools_for_role("implement"), schema=SCHEMA)
         i = with_bash.index("--allowedTools")
         assert with_bash[i + 1 : i + 1 + len(DEFAULT_BASH_ALLOW)] == list(DEFAULT_BASH_ALLOW)
         assert "Bash(uv run pytest*)" in DEFAULT_BASH_ALLOW and not any("python" in p for p in DEFAULT_BASH_ALLOW)
@@ -87,6 +118,17 @@ class TestBuildCommand:
         for mode in (None, "plan"):
             cmd = build_command(config(tmp_path), tools=READ_TOOLS, schema=SCHEMA, permission_mode=mode)
             assert "bypassPermissions" not in cmd and "--dangerously-skip-permissions" not in cmd
+
+    def test_reviewer_command_allows_only_pytest_in_dont_ask_mode(self, tmp_path):
+        cmd = build_command(config(tmp_path), tools=tools_for_role("review"), schema=SCHEMA)
+        i = cmd.index("--allowedTools")
+        assert cmd[i + 1] == "Bash(uv run pytest*)" and cmd[i + 2] == "--tools"  # 허용 목록은 pytest 하나뿐
+        assert cmd[cmd.index("--permission-mode") + 1] == "dontAsk"
+        assert cmd[cmd.index("--tools") :] == ["--tools", "Read", "Grep", "Glob", "Bash"]
+
+    def test_explicit_permission_mode_wins_over_the_role_default(self, tmp_path):
+        cmd = build_command(config(tmp_path), tools=tools_for_role("review"), schema=SCHEMA, permission_mode="plan")
+        assert cmd[cmd.index("--permission-mode") + 1] == "plan"
 
     def test_permission_mode_override_and_model(self, tmp_path):
         cmd = build_command(config(tmp_path, model="claude-haiku-5-5"), tools=READ_TOOLS, schema=SCHEMA, permission_mode="plan")
