@@ -156,6 +156,16 @@ class AgentExecutor:
             "- 응답은 지정한 JSON 스키마로만 한다. summary 에는 다음 단계가 알아야 할 모든 것"
             "(결정, 바꾼 파일, 테스트 결과)을 적는다. 다음 단계는 이 요약만 볼 수 있다."
         )
+        role = self.workers.get(ctx.worker, {}).get("role")
+        if "Bash" in tools_for_role(role):
+            allowed = ", ".join(f"`{p[len('Bash('):-1].replace('*', '').strip()}`" for p in self.config.bash_allow)
+            parts.append(
+                "# 셸 사용 규칙\n"
+                f"- 셸은 다음 명령으로 시작하는 **한 줄짜리 단일 명령**만 실행된다: {allowed}. 테스트는 `uv run pytest -q` 로 실행한다.\n"
+                "- `cd`, `&&`, `;`, 파이프(`|`), `python -m ...`, `ls`, `cat` 같은 다른 명령은 모두 거부된다. 이미 작업 폴더에서 실행 중이므로 `cd` 는 필요 없다.\n"
+                "- 파일은 Read/Grep/Glob/Edit/Write 도구로 다룬다. 거부되면 같은 시도를 반복하지 말고 허용된 명령으로 바꾼다. "
+                "`uv run pytest` 를 실행해 보지도 않고 \"셸이 막혔다\"고 보고하지 않는다."
+            )
         if skills:
             parts.append("# 스킬\n" + "\n\n".join(skills))
         return "\n\n".join(parts)

@@ -10,6 +10,7 @@
 - 테스트: 가짜 claude(`tests/fixtures/fake_claude.py`)로 `agent.py`·`executor.py`·`run` CLI 를 시험한다(실제 호출 없음).
 
 ### Changed
+- `run`: Bash 가 가능한 역할(implement)의 시스템 프롬프트에 허용 명령(`uv run pytest`, `uv sync`, 한 줄 단일 명령)을 알린다. 첫 전체 실행에서 implement 가 허용 목록을 몰라 복합 명령만 시도하다 거부당하고 pytest 를 실행하지 못했다.
 - 프로젝트 폴더를 `C:\Cloud Files\OneDrive\sglab` 에서 `C:\Cloud Files\sglab` 로 옮겼다(OneDrive 밖). `.venv` 는 새 위치에서 다시 만들었고 `uv` 는 `link-mode = "copy"` 로 설정했다.
 - 운영 팩토리 `factory/` 를 `templates/memo-app` 복사본으로 만든 뒤 메모 앱(Flask + SQLite, CRUD, 코드 저장소 없음)용으로 고쳤다.
   GitHub·CI 전제의 automations, webhooks, benchmarks 를 제거하고 `repositories: []` 로 두었으며, 폴더 구조 스킬 `memo-app-layout` 을 추가했다.

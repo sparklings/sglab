@@ -245,7 +245,7 @@ OFS v0.2.0(커밋 `131a6e0`)이 답을 주지 않거나 표현이 모호한 곳�
 - **결정:** 실제 CLI 로 확인한 동작에 기대어 다음을 항상 건다.
   - `--restricted`: 사용자 설정·훅·플러그인을 무시한다(자식 프로세스에서 사용자 훅이 무인 실행을 막지 않게). `--permission-prompts none`: 물어보지 않고 거부한다. `--bare` 는 API 키가 필요해 쓸 수 없다.
   - 작업 폴더 안에서만 읽기·쓰기가 되고 밖은 거부된다. 작업 폴더가 팩토리 정의와 겹치거나(같음·상위·하위) 파일 시스템 루트면 실행 전에 거부한다.
-  - worker 역할별 `--tools`: implement 는 읽기 + Edit/Write/Bash, spec 은 읽기 + Edit/Write, 나머지는 읽기 전용. Bash 는 `uv run pytest*`, `uv sync*` 만 허용 목록에 둔다. `bypassPermissions` 는 쓰지 않는다(권한 모드는 `acceptEdits`/`plan` 만 선택 가능).
+  - worker 역할별 `--tools`: implement 는 읽기 + Edit/Write/Bash, spec 은 읽기 + Edit/Write, 나머지는 읽기 전용. Bash 는 `uv run pytest*`, `uv sync*` 만 허용 목록에 둔다. `bypassPermissions` 는 쓰지 않는다(권한 모드는 `acceptEdits`/`plan` 만 선택 가능). 허용 목록은 시스템 프롬프트의 "셸 사용 규칙"으로 에이전트에게도 알린다(한 줄 단일 명령만, `cd`·`&&`·`python -m` 은 거부됨). 알리지 않았을 때 implement 가 거부만 당하고 테스트를 한 번도 실행하지 못한 실제 사례가 있었다.
   - stage 당 타임아웃(기본 900초). 넘으면 프로세스 트리를 종료하고 `agent-timeout`. 전체 방문 상한(기본 50, [D21](#d21-단계-상한)).
   - 실행 전에 설정(작업 폴더, 모드, 한도)을 보여 주고 확인을 받는다(`--yes` 로 생략, 비대화형은 `--yes` 가 필요).
 - **알려진 한계:** 비용 상한이 없다. `acceptEdits` 는 작업 폴더 안의 파일 시스템 명령(`mkdir`, `rm -rf` 등)을 자동 승인한다. 읽기 전용 명령 일부는 허용 목록과 무관하게 실행된다. `spec → spec` 개정 루프는 방문 상한으로만 끊긴다.

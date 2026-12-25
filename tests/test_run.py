@@ -92,6 +92,14 @@ class TestFlow:
         assert by_key["work:triage"]["properties"]["next"]["enum"] == ["spec", "implement", "handoff"]
         assert "next" not in by_key["work:implement"]["properties"]  # to: review (하나)
 
+    def test_bash_rules_are_told_only_to_roles_that_have_bash(self, tmp_path):
+        # 허용 목록을 모르면 에이전트가 복합 명령·python -m pytest 를 시도하다 거부당하고 테스트를 포기한다.
+        agent = FakeAgent(FULL)
+        run(make(tmp_path, agent))
+        system = {c["key"]: c["system"] for c in agent.calls}
+        assert "uv run pytest" in system["work:implement"] and "&&" in system["work:implement"]
+        assert "uv run pytest" not in system["work:triage"]
+
     def test_logs_are_written_per_call(self, tmp_path):
         run(make(tmp_path, FakeAgent(FULL)))
         names = sorted(p.name for p in (tmp_path / "log").iterdir())
