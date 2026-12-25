@@ -1,0 +1,146 @@
+"""verify·release 단계 테스트. docs/decisions.md D37. uv 는 부르지 않고(runner 대체) git 은 실제로 쓴다."""
+
+from __future__ import annotations
+
+import zipfile
+
+from sglab.deliverable import ensure_repo, tags
+from sglab.release import make_release, next_version
+from sglab.verify import run_verify
+
+
+def runner_with(results: dict):
+    calls = []
+
+    def run(cmd, cwd, timeout):
+        key = "probe" if "probe_deliverable.py" in " ".join(cmd) else "pytest"
+        calls.append(key)
+        return results[key]
+
+    run.calls = calls
+    return run
+
+
+class TestVerify:
+    def test_passes_when_pytest_passes_and_no_app(self, tmp_path):
+        r = runner_with({"pytest": (0, "21 passed in 1.0s")})
+        res = run_verify(tmp_path, r)
+        assert res.passed and [c.name for c in res.checks] == ["pytest"] and "21 passed" in res.checks[0].detail
+        assert r.calls == ["pytest"]
+
+    def test_fails_when_pytest_fails(self, tmp_path):
+        res = run_verify(tmp_path, runner_with({"pytest": (1, "1 failed, 3 passed in 1s")}))
+        assert not res.passed and "failed" in res.checks[0].detail
+        assert res.summary.startswith("verify 실패")
+
+    def test_runs_probe_for_flask_app_and_lists_failures(self, tmp_path):
+        (tmp_path / "app.py").write_text("def create_app(db): ...\n", encoding="utf-8")
+        probe_out = '{"큰 id GET edit": 500, "실패": ["큰 id GET edit"]}'
+        res = run_verify(tmp_path, runner_with({"pytest": (0, "3 passed"), "probe": (1, probe_out)}))
+        assert not res.passed and res.checks[1].name == "점검 도구" and res.checks[1].detail == "큰 id GET edit"
+
+    def test_probe_pass_counts_tests(self, tmp_path):
+        (tmp_path / "app.py").write_text("def create_app(db): ...\n", encoding="utf-8")
+        res = run_verify(tmp_path, runner_with({"pytest": (0, "3 passed"), "probe": (0, '{"a": 1, "b": 2, "실패": []}')}))
+        assert res.passed and res.checks[1].detail == "2개 시험"
+
+    def test_to_dict(self, tmp_path):
+        d = run_verify(tmp_path, runner_with({"pytest": (0, "1 passed")})).to_dict()
+        assert d["passed"] is True and d["checks"][0]["name"] == "pytest"
+
+
+class TestRelease:
+    def _ws(self, tmp_path):
+        ws = tmp_path / "ws"
+        ensure_repo(ws)
+        (ws / "app.py").write_text("print(1)\n", encoding="utf-8")
+        return ws
+
+    def test_next_version(self):
+        assert next_version([]) == "v0.1"
+        assert next_version(["v0.1", "v0.9", "run/x", "v1.0"]) == "v0.10"
+
+    def test_release_tags_changelog_and_archive(self, tmp_path):
+        ws = self._ws(tmp_path)
+        rel = make_release(ws, "20261225-100000", "메모 앱을 만들어줘", "구현 완료\n테스트 통과", tmp_path / "log")
+        assert rel["version"] == "v0.1" and tags(ws, "v") == ["v0.1"]
+        changelog = (ws / "CHANGELOG.md").read_text(encoding="utf-8")
+        assert changelog.startswith("# Changelog\n\n## v0.1 (") and "메모 앱을 만들어줘" in changelog and "테스트 통과" in changelog
+        with zipfile.ZipFile(rel["archive"]) as z:
+            names = z.namelist()
+        assert "ws-v0.1/app.py" in names and "ws-v0.1/CHANGELOG.md" in names
+        import subprocess
+        log = subprocess.run(["git", "log", "--format=%s"], cwd=ws, capture_output=True, text=True, encoding="utf-8").stdout.split("\n")
+        assert log[:2] == ["release v0.1", "run 20261225-100000: 메모 앱을 만들어줘"]  # 코드 커밋과 릴리즈 커밋이 따로다
+
+    def test_second_release_increments_and_prepends(self, tmp_path):
+        ws = self._ws(tmp_path)
+        make_release(ws, "r1", "첫 요청", "첫 내용", tmp_path / "log")
+        (ws / "app.py").write_text("print(2)\n", encoding="utf-8")
+        rel = make_release(ws, "r2", "둘째 요청", "둘째 내용", tmp_path / "log")
+        assert rel["version"] == "v0.2" and tags(ws, "v") == ["v0.1", "v0.2"]
+        text = (ws / "CHANGELOG.md").read_text(encoding="utf-8")
+        assert text.index("v0.2") < text.index("v0.1") and text.count("# Changelog") == 1
+
+
+class TestToolStages:
+    """verify·release 는 에이전트 없이 실행기가 직접 돌린다(D37)."""
+
+    def test_verify_failure_goes_back_to_implement_then_passes(self, tmp_path):
+        from test_run import FULL, FakeAgent, FakeTools, make, run
+        results = iter([False, True])
+
+        class Flaky(FakeTools):
+            def verify(self, wd):
+                self.passed = next(results)
+                return super().verify(wd)
+
+        tools = Flaky()
+        agent = FakeAgent({**FULL, "work:review": [{"summary": "ok", "next": "verify"}] * 2})
+        trace = run(make(tmp_path, agent, tools=tools))
+        assert [s.stage for s in trace.steps] == [
+            "triage", "implement", "review", "verify", "implement", "review", "verify", "release_approval", "release", "handoff"]
+        assert len(tools.verifies) == 2 and len(tools.releases) == 1
+        assert trace.steps[3].run["tool"] == "verify" and trace.steps[3].run["data"]["passed"] is False
+        assert "verify 실패" in trace.steps[3].run["summary"]
+
+    def test_tool_stages_do_not_call_the_agent_or_cost(self, tmp_path):
+        from test_run import FULL, FakeAgent, make, run
+        agent = FakeAgent(FULL)
+        trace = run(make(tmp_path, agent))
+        assert not any(k.endswith(":verify") or k.endswith(":release") for k in agent.keys())
+        assert trace.steps[3].run["costUsd"] == 0.0 and trace.steps[5].run["tool"] == "custom"
+        assert trace.steps[5].run["data"]["version"] == "v0.1"
+
+    def test_release_notes_come_from_the_approval_summary_and_archive_goes_to_the_log_dir(self, tmp_path):
+        from test_run import FULL, FakeAgent, FakeTools, make, run
+        tools = FakeTools()
+        run(make(tmp_path, FakeAgent(FULL), tools=tools))
+        rel = tools.releases[0]
+        assert rel["notes"] == "릴리즈 노트 초안" and rel["run_id"] == "log" and rel["archive_dir"] == tmp_path / "log" / "release"
+
+    def test_rejected_release_goes_to_handoff_without_releasing(self, tmp_path):
+        from test_run import FULL, FakeAgent, FakeTools, make, run
+        tools = FakeTools()
+        script = {**FULL, "decide:release_approval": {"next": "handoff", "reason": "거부"}}
+        trace = run(make(tmp_path, FakeAgent(script), tools=tools, gate_answers={"release_signoff": ["아직 이르다"]}))
+        assert trace.status == "completed" and [s.stage for s in trace.steps][-2:] == ["release_approval", "handoff"]
+        assert tools.releases == []
+
+    def test_resume_replays_verify_and_release_without_running_them_again(self, tmp_path):
+        from test_resume import make as rmake
+        from test_run import FULL, FakeAgent, FakeTools, run
+        from sglab.executor import load_replay
+        tools = FakeTools()
+        first = run(rmake(tmp_path, FakeAgent({**FULL, "work:handoff": RuntimeError_()}), tools=tools))
+        assert first.status == "agent-error" and len(tools.verifies) == 1 and len(tools.releases) == 1
+        tools2 = FakeTools()
+        trace = run(rmake(tmp_path, FakeAgent(FULL), tools=tools2, replay=load_replay(tmp_path / "log")))
+        assert trace.status == "completed"
+        assert tools2.verifies == [] and tools2.releases == []  # 다시 태그하지 않는다
+        assert trace.steps[5].run["replayed"] is True and trace.steps[5].run["data"]["version"] == "v0.1"
+
+
+def RuntimeError_():
+    from sglab.agent import AgentError
+    return AgentError("agent-error", "실패")

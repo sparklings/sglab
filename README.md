@@ -8,6 +8,8 @@ Open Factory Spec(OFS) v0.2.0을 **직접 구현하며 배우는** 학습 프로
 - `validate` 는 파일 트리가 스펙에 맞는지 확인하고, `simulate` 는 시나리오대로 blueprint 를 따라가 보며(에이전트 없음),
   `explore` 는 모든 경로·순환·막다른 stage 를 분석하고, **`run` 은 에이전트를 실제로 실행합니다**(비용이 들고, 격리가 없어 사용자 계정 권한으로 돕니다).
 
+진행 계획과 층별 성숙도는 [todo.md](todo.md) 에 있습니다.
+
 ## 빠른 시작
 
 ```powershell
@@ -17,9 +19,10 @@ uv run sglab validate templates/memo-app        # 정상 샘플: 오류 0
 uv run sglab validate tests/fixtures/broken/two-foremen   # 깨진 샘플: 오류 1, 종료 코드 1
 uv run sglab validate <경로> --format json     # 기계가 읽는 출력
 uv run sglab validate <경로> --strict -v       # 경고도 실패로, 정보도 표시
-uv run sglab simulate factory --scenario tests/fixtures/scenarios/memo-app-revise.yaml   # blueprint 따라가기
+uv run sglab simulate factory --scenario tests/fixtures/scenarios/factory-revise.yaml   # blueprint 따라가기
 uv run sglab simulate factory --policy loop --max-steps 8   # 시나리오 없이 순환 시험(step-limit 로 멈춤)
 uv run sglab explore factory                    # 모든 경로·순환·막다른 stage 분석
+uv run sglab serve                               # 실행 기록 읽기 전용 API(127.0.0.1:8765)
 uv run sglab runs                                # 실행 기록 요약(경로·비용·루프·검토 결과)
 uv run sglab explore factory --format json      # simulate 도 같다. 기계가 읽는 출력
 ```

@@ -43,10 +43,30 @@ class FakeAgent:
         return [c["key"] for c in self.calls]
 
 
-def make(tmp_path, agent, ask=None, gate_answers=None, progress=None) -> AgentExecutor:
+class FakeTools:
+    """verify·release 대역(실제 uv·git 을 부르지 않는다). 호출을 기록한다."""
+
+    def __init__(self, passed=True):
+        self.passed, self.verifies, self.releases = passed, [], []
+
+    def verify(self, wd):
+        from sglab.verify import Check, VerifyResult
+        self.verifies.append(wd)
+        return VerifyResult(self.passed, [Check("pytest", self.passed, "3 passed" if self.passed else "1 failed")])
+
+    def release(self, wd, run_id, request, notes, archive_dir):
+        self.releases.append({"run_id": run_id, "notes": notes, "archive_dir": archive_dir})
+        n = len(self.releases)
+        return {"version": f"v0.{n}", "tag": f"v0.{n}", "commit": "abcdef1234567890", "archive": str(archive_dir / f"ws-v0.{n}.zip"), "changelog": "CHANGELOG.md"}
+
+
+def make(tmp_path, agent, ask=None, gate_answers=None, progress=None, tools=None) -> AgentExecutor:
+    tools = tools or FakeTools()
+    gate_answers = {"release_signoff": ["approved"], **(gate_answers or {})}  # 릴리즈 승인 게이트는 늘 열린다
     return AgentExecutor.from_factory(
         FACTORY, config=AgentConfig(workdir=tmp_path / "ws"), request="메모에 태그를 추가해줘",
         log_dir=tmp_path / "log", ask=ask, progress=progress or (lambda msg: None), agent=agent, gate_answers=gate_answers,
+        verify_fn=tools.verify, release_fn=tools.release,
     )
 
 
@@ -57,7 +77,9 @@ def run(executor) -> object:
 FULL = {
     "work:triage": {"summary": "범위 작음", "next": "implement"},
     "work:implement": {"summary": "구현 완료, pytest 통과"},
-    "work:review": {"summary": "문제 없음", "next": "handoff"},
+    "work:review": {"summary": "문제 없음", "next": "verify"},
+    "work:release_approval": {"summary": "릴리즈 노트 초안", "openGates": []},
+    "decide:release_approval": {"next": "release", "reason": "승인됨"},
     "work:handoff": {"summary": "전달 완료"},
 }
 
@@ -68,10 +90,10 @@ class TestFlow:
         executor = make(tmp_path, agent)
         trace = run(executor)
         assert trace.status == "completed"
-        assert [s.stage for s in trace.steps] == ["triage", "implement", "review", "handoff"]
-        assert agent.keys() == ["work:triage", "work:implement", "work:review", "work:handoff"]  # 후보가 하나뿐이면 decide 를 부르지 않는다
-        assert executor.summary() == {"totalCostUsd": 0.4, "agentCalls": 4}
-        assert trace.meta == {"totalCostUsd": 0.4, "agentCalls": 4}
+        assert agent.keys() == ["work:triage", "work:implement", "work:review", "work:release_approval", "decide:release_approval", "work:handoff"]
+        assert [s.stage for s in trace.steps] == ["triage", "implement", "review", "verify", "release_approval", "release", "handoff"]
+        assert executor.summary() == {"totalCostUsd": 0.6, "agentCalls": 6}  # verify·release 는 에이전트를 부르지 않는다
+        assert trace.meta == {"totalCostUsd": 0.6, "agentCalls": 6}
 
     def test_summaries_are_passed_to_the_next_stage(self, tmp_path):
         agent = FakeAgent(FULL)
@@ -110,7 +132,9 @@ class TestFlow:
     def test_logs_are_written_per_call(self, tmp_path):
         run(make(tmp_path, FakeAgent(FULL)))
         names = sorted(p.name for p in (tmp_path / "log").iterdir())
-        assert names == ["01-triage-work.json", "02-implement-work.json", "03-review-work.json", "04-handoff-work.json"]
+        assert names == ["01-triage-work.json", "02-implement-work.json", "03-review-work.json", "04-verify-work.json",
+                         "05-release_approval-work.json", "06-release_approval-gate.json", "07-release_approval-decide.json",
+                         "08-release-work.json", "09-handoff-work.json"]
         data = json.loads((tmp_path / "log" / names[0]).read_text(encoding="utf-8"))
         assert data["stage"] == "triage" and data["costUsd"] == 0.1 and "메모에 태그" in data["prompt"]
 
@@ -126,7 +150,9 @@ class TestGates:
         "work:spec": {"summary": "스펙 작성", "openGates": ["schema_signoff"]},
         "decide:spec": {"next": "implement", "reason": "승인됨"},
         "work:implement": {"summary": "구현"},
-        "work:review": {"summary": "통과", "next": "handoff"},
+        "work:review": {"summary": "통과", "next": "verify"},
+        "work:release_approval": {"summary": "릴리즈 노트", "openGates": []},
+        "decide:release_approval": {"next": "release", "reason": "승인"},
         "work:handoff": {"summary": "끝"},
     }
 
@@ -195,7 +221,7 @@ class TestPresetGateAnswers:
     def test_unused_answers_are_reported(self, tmp_path):
         executor = make(tmp_path, FakeAgent(FULL), gate_answers={"no_such_gate": ["x"], "schema_signoff": ["approved"]})
         run(executor)
-        assert executor.unused_gate_answers() == {"no_such_gate": ["x"], "schema_signoff": ["approved"]}
+        assert executor.unused_gate_answers() == {"no_such_gate": ["x"], "schema_signoff": ["approved"]}  # release_signoff 는 쓰였다
 
 
 class TestFailures:
@@ -219,6 +245,9 @@ def stub(tmp_path, monkeypatch):
     monkeypatch.setenv("SGLAB_AGENT_COMMAND", json.dumps([sys.executable, str(FAKE)]))
     log = tmp_path / "calls.jsonl"
     monkeypatch.setenv("FAKE_CLAUDE_LOG", str(log))
+    tools = FakeTools()  # CLI 시험에서도 실제 uv·git 릴리즈는 하지 않는다
+    monkeypatch.setattr("sglab.executor.run_verify", tools.verify)
+    monkeypatch.setattr("sglab.executor.make_release", tools.release)
 
     def install(script: dict) -> Path:
         path = tmp_path / "script.json"
@@ -250,6 +279,32 @@ class TestCli:
         assert (Path(out["logDir"]) / "run.json").exists()
         assert len(log.read_text(encoding="utf-8").splitlines()) == 2
         assert (tmp_path / "ws").is_dir()
+
+    def test_completed_run_commits_deliverable_and_tags_it(self, tmp_path, stub, capsys):
+        stub(SHORT)
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        (ws / "app.py").write_text("print(1)\n", encoding="utf-8")  # 에이전트가 만든 파일을 흉내
+        assert main(cli(tmp_path, "--yes", "--format", "json")) == 0
+        out = json.loads(capsys.readouterr().out)
+        d = out["deliverable"]
+        assert d["tag"] == f"run/{Path(out['logDir']).name}" and d["commit"] and d["changedFiles"] >= 1 and d["base"] is None
+        meta = json.loads((Path(out["logDir"]) / "meta.json").read_text(encoding="utf-8"))
+        assert meta["baseCommit"] is None
+        assert (ws / ".git").is_dir()
+
+    def test_failed_run_is_not_committed(self, tmp_path, stub, capsys):
+        stub({"work:triage": {"exit": 3, "stderr": "boom"}})
+        assert main(cli(tmp_path, "--yes", "--format", "json")) == 1
+        assert "deliverable" not in json.loads(capsys.readouterr().out)
+
+    def test_run_continues_without_git(self, tmp_path, stub, capsys, monkeypatch):
+        from sglab import deliverable
+        monkeypatch.setattr(deliverable.shutil, "which", lambda name: None)
+        stub(SHORT)
+        assert main(cli(tmp_path, "--yes", "--format", "json")) == 0
+        captured = capsys.readouterr()
+        assert "deliverable" not in json.loads(captured.out) and "git" in captured.err
 
     def test_text_output_reports_cost(self, tmp_path, stub, capsys):
         stub(SHORT)
@@ -295,15 +350,17 @@ class TestCli:
             "work:spec": {"structured": {"summary": "스펙", "openGates": ["schema_signoff"]}},
             "decide:spec": {"structured": {"next": "implement", "reason": "승인"}},
             "work:implement": {"structured": {"summary": "구현"}},
-            "work:review": {"structured": {"summary": "통과", "next": "handoff"}},
+            "work:review": {"structured": {"summary": "통과", "next": "verify"}},
+            "work:release_approval": {"structured": {"summary": "릴리즈 노트"}},
+            "decide:release_approval": {"structured": {"next": "release", "reason": "승인"}},
             "work:handoff": {"structured": {"summary": "끝"}},
         }
         log = stub(script)
-        code = main(cli(tmp_path, "--yes", "--format", "json", "--gate-answer", "schema_signoff=approved=ok"))
+        code = main(cli(tmp_path, "--yes", "--format", "json", "--gate-answer", "schema_signoff=approved=ok", "--gate-answer", "release_signoff=approved"))
         out = json.loads(capsys.readouterr().out)
         assert code == 0 and out["steps"][1]["gates"] == {"schema_signoff": "approved=ok"}  # 첫 '=' 에서만 나눈다
-        assert out["gateAnswers"] == {"schema_signoff": ["approved=ok"]}  # 사전 지정 사실을 결과에 남긴다
-        assert len(log.read_text(encoding="utf-8").splitlines()) == 6
+        assert out["gateAnswers"] == {"schema_signoff": ["approved=ok"], "release_signoff": ["approved"]}  # 사전 지정 사실을 결과에 남긴다
+        assert len(log.read_text(encoding="utf-8").splitlines()) == 8  # triage, spec, decide, implement, review, 릴리즈 노트, 판단, handoff
 
     @pytest.mark.parametrize("bad", ["schema_signoff", "=approved", "schema_signoff=  "])
     def test_malformed_gate_answer_is_rejected(self, tmp_path, stub, bad):

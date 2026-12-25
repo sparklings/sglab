@@ -1,6 +1,6 @@
 schemaVersion: "0.2.0"
 name: memo-app
-description: Flask + SQLite 메모 앱(CRUD)을 triage -> spec -> implement -> review 순서로 개발하는 팩토리.
+description: Flask + SQLite 메모 앱(CRUD)을 triage -> spec -> implement -> review -> verify -> release 순서로 개발하는 팩토리.
 
 # 별도의 코드 저장소를 쓰지 않는다. 코드는 작업 폴더에만 존재한다.
 repositories: []
@@ -65,8 +65,45 @@ blueprint:
       to:
         - stage: implement
           when: stages/review.md 의 기준으로 필수 수정 항목이 하나라도 있는 경우(테스트 실패, 스펙 위반, 결함, 검증 계획 테스트 누락).
-        - stage: handoff
+        - stage: verify
           when: 필수 수정 항목이 없는 경우. 권장 사항만 있어도 통과시킨다.
+
+    verify:
+      worker: verifier
+      inputs: 리뷰를 통과한 결과물(작업 폴더).
+      outputs: pytest 와 점검 도구의 통과 여부.
+      # sglab 이 에이전트 없이 직접 실행한다. 첫 번째 전이는 통과, 두 번째 전이는 실패다(docs/decisions.md D37).
+      prompt: 결과물의 pytest 와 점검 도구를 실행해 통과 여부를 정한다(에이전트를 부르지 않는다).
+      to:
+        - stage: release_approval
+          when: 모든 점검이 통과한 경우(첫 번째 전이).
+        - stage: implement
+          when: 점검이 하나라도 실패한 경우(두 번째 전이). 실패한 점검을 고친다.
+
+    release_approval:
+      worker: foreman
+      inputs: 변경 요약과 verify 결과.
+      outputs: 릴리즈 노트 초안.
+      prompt: >-
+        지금까지의 변경 요약과 verify 결과를 바탕으로 릴리즈 노트 초안을 짧게 적는다(무엇이 바뀌었는지, 점검 결과).
+        이 summary 가 그대로 변경 이력(CHANGELOG.md)에 들어간다. 코드는 고치지 않는다.
+      gates:
+        release_signoff:
+          prompt: 릴리즈 노트를 검토하고 이 결과물을 릴리즈(버전 태그, 변경 이력, 아카이브)할지 결정하세요.
+          outputs: "'approved'(릴리즈) 또는 거부 사유(릴리즈하지 않고 handoff)"
+      to:
+        - stage: release
+          when: 사람이 'approved' 로 응답한 경우.
+        - stage: handoff
+          when: 사람이 승인하지 않고 거부하거나 수정을 요구한 경우. 릴리즈하지 않는다.
+
+    release:
+      worker: releaser
+      inputs: 승인된 릴리즈 노트.
+      outputs: 버전 태그, 변경 이력, 아카이브 경로.
+      # sglab 이 에이전트 없이 직접 실행한다(docs/decisions.md D37).
+      prompt: 결과물 저장소에 버전 태그, 변경 이력, 아카이브를 만든다(에이전트를 부르지 않는다).
+      to: handoff
 
     handoff:
       worker: foreman

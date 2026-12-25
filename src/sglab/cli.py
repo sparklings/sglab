@@ -19,6 +19,8 @@ from pathlib import Path
 from .agent import DEFAULT_TIMEOUT_S, AgentConfig
 from .executor import AgentExecutor, check_workdir, load_replay
 from .explore import DEFAULT_LIMIT, explore
+from .deliverable import GitError, ensure_repo, head, snapshot
+from .server import LOOPBACK, make_server
 from .runs import format_runs, list_runs, plan_prune, prune
 from .runtime import DEFAULT_MAX_STEPS, POLICIES, Scenario, ScenarioError, load_blueprint, simulate
 from .validate import validate_factory
@@ -194,6 +196,13 @@ def _cmd_run(args: argparse.Namespace) -> int:
         if not _confirm_run(args, config, resume_dir):
             print("취소했습니다.", file=sys.stderr)
             return 2
+        git_ok = True
+        try:  # 산출물은 git 저장소로 다룬다(D36). git 이 없어도 실행은 계속한다.
+            ensure_repo(workdir)
+            base_commit = meta["baseCommit"] if resume_dir is not None and "baseCommit" in meta else head(workdir)
+        except GitError as err:
+            git_ok, base_commit = False, None
+            print(f"경고: 산출물을 git 으로 기록하지 못합니다({err}). 실행은 계속합니다.", file=sys.stderr)
         if resume_dir is not None:
             log_dir, replay = resume_dir, load_replay(resume_dir)
         else:
@@ -202,7 +211,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
             (log_dir / "meta.json").write_text(json.dumps({
                 "root": str(args.root.resolve()), "request": request.strip(), "workdir": str(workdir),
                 "permissionMode": permission_mode, "model": model, "stageTimeout": stage_timeout,
-                "startedAt": datetime.now().isoformat(timespec="seconds"), "factoryHash": fingerprint,
+                "startedAt": datetime.now().isoformat(timespec="seconds"), "factoryHash": fingerprint, "baseCommit": base_commit,
             }, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
         executor = AgentExecutor.from_factory(
             args.root, config=config, request=request, log_dir=log_dir, gate_answers=gate_answers, replay=replay,
@@ -216,6 +225,11 @@ def _cmd_run(args: argparse.Namespace) -> int:
         print(f"\n중단했습니다. 이어하려면: sglab run {args.root} --resume {log_dir}", file=sys.stderr)
         return 130
     payload = {"root": str(args.root.resolve()), "logDir": str(log_dir.resolve()), "request": request.strip(), **trace.to_dict()}
+    if trace.status == "completed" and git_ok:
+        try:
+            payload["deliverable"] = {**snapshot(workdir, log_dir.name, request), "base": base_commit}
+        except GitError as err:
+            print(f"경고: 산출물 커밋·태그에 실패했습니다({err}).", file=sys.stderr)
     if gate_answers:
         payload["gateAnswers"] = gate_answers  # 사람이 아니라 미리 지정한 응답이 있었음을 결과에 남긴다
     for name, left in executor.unused_gate_answers().items():
@@ -226,6 +240,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
     else:
         print(trace.format())
         print(f"기록: {log_dir.resolve()}")
+        if "deliverable" in payload and payload["deliverable"]["tag"]:
+            print(f"산출물: 커밋 {payload['deliverable']['commit'][:8]}, 태그 {payload['deliverable']['tag']}")
         if trace.status != "completed":
             print(f"이어하려면: sglab run {args.root} --resume {log_dir}", file=sys.stderr)
     return 0 if trace.status == "completed" else 1
@@ -263,6 +279,25 @@ def _cmd_runs(args: argparse.Namespace) -> int:
         print(format_runs(runs))
     else:
         print(f"실행 기록이 없습니다({args.log_dir.resolve()}).")
+    return 0
+
+
+def _cmd_serve(args: argparse.Namespace) -> int:
+    if args.host not in LOOPBACK:
+        print(f"루프백 주소({', '.join(LOOPBACK)})에만 열 수 있습니다(인증이 없는 읽기 API 입니다): {args.host}", file=sys.stderr)
+        return 2
+    try:
+        server = make_server(args.log_dir, args.host, args.port)
+    except OSError as err:
+        print(f"서버를 열지 못했습니다: {err}", file=sys.stderr)
+        return 2
+    print(f"읽기 전용 상태 API: http://{args.host}:{server.server_address[1]}/api/runs  (기록 {args.log_dir.resolve()}, 끝내려면 Ctrl+C)")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\n끝냈습니다.")
+    finally:
+        server.server_close()
     return 0
 
 
@@ -314,6 +349,11 @@ def build_parser() -> argparse.ArgumentParser:
     u.add_argument("--include-incomplete", action="store_true", help="--prune 때 끝나지 않은(이어할 수 있는) 기록도 지운다")
     u.add_argument("--yes", action="store_true", help="--prune 을 실제로 실행한다")
     u.set_defaults(func=_cmd_runs)
+    sv = sub.add_parser("serve", help="실행 기록을 읽는 로컬 전용 읽기 API 를 연다(GET 만, 127.0.0.1)")
+    sv.add_argument("--log-dir", type=Path, default=Path(".sglab-run"), help="실행 기록 폴더(기본 .sglab-run)")
+    sv.add_argument("--host", default="127.0.0.1", help="묶을 주소(루프백만 허용, 기본 127.0.0.1)")
+    sv.add_argument("--port", type=int, default=8765, help="포트(기본 8765)")
+    sv.set_defaults(func=_cmd_serve)
     return parser
 
 

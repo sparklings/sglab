@@ -1,0 +1,12 @@
+# 운영 팩토리(factory/)용 시나리오 예: 스펙을 한 번 고치고, 리뷰에서 한 번 되돌린 뒤 verify·릴리즈 승인을 거쳐 릴리즈한다.
+# 각 목록은 해당 stage 를 "떠날 때마다" 앞에서부터 하나씩 소비한다.
+transitions:
+  triage: [spec]
+  spec: [spec, implement]       # 1차 revise, 2차 approved
+  review: [implement, verify]   # 1차 수정 요청, 2차 통과
+  verify: [release_approval]
+  release_approval: [release]
+gates:
+  schema_signoff: [revise, approved]
+  release_signoff: [approved]
+maxSteps: 30

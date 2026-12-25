@@ -113,7 +113,7 @@ uv run sglab run <팩토리 루트> (--request "<요청>" | --request-file <파�
 ```
 
 요청 하나를 blueprint 끝까지 **실제 에이전트(Claude Code CLI)** 로 실행한다. **비용이 들고, 격리가 없어 사용자 계정 권한으로 돈다.**
-규칙은 [decisions.md](decisions.md) 의 D26~D35 이다.
+규칙은 [decisions.md](decisions.md) 의 D26~D38 이다.
 
 | 인자·옵션 | 뜻 |
 |---|---|
@@ -151,6 +151,11 @@ uv run sglab run factory --resume latest --gate-answer schema_signoff=approved -
 
 알아 둘 것: 먼저 `--max-steps 1 --model claude-haiku-5-5` 로 작게 시험해 본다. 작업 폴더 안의 파일은 에이전트가 지울 수도 있다(`acceptEdits`).
 
+산출물(작업 폴더)과 릴리즈([D36](decisions.md#d36-산출물의-git-저장소화), [D37](decisions.md#d37-verifyrelease-stage-결정적-실행)):
+
+- 작업 폴더는 git 저장소로 다룬다(없으면 `git init`). 완료한 실행은 변경을 커밋하고 `run/<기록 id>` 태그를 붙이며 결과 JSON 의 `deliverable` 에 `commit`, `tag`, `base`, `changedFiles` 가 나온다. git 이 없으면 경고만 하고 계속한다.
+- 운영 팩토리의 blueprint 는 `review → verify → release_approval → release → handoff` 이다. `verify` 는 에이전트 없이 `uv run pytest` 와 점검 도구를 돌려 실패하면 implement 로 돌아간다. `release_approval` 의 게이트 `release_signoff` 에서 사람이 `approved` 로 응답하면 `release` 가 `CHANGELOG.md` 갱신 커밋, `v0.N` 태그, zip 아카이브(`<기록 폴더>/release/`)를 만든다. 다른 응답이면 릴리즈 없이 handoff 로 간다. 미리 답하려면 `--gate-answer release_signoff=approved`.
+
 ## runs: 실행 기록 요약
 
 ```
@@ -161,7 +166,24 @@ uv run sglab runs [--log-dir .sglab-run] [--limit 20] [--format text|json]
 
 기록 정리: `uv run sglab runs --prune --keep 5` 는 최근 5개를 뺀 지울 후보만 보여 주고, `--yes` 를 붙여야 지운다. 끝나지 않은(이어할 수 있는) 기록은 `--include-incomplete` 가 없으면 남긴다([D35](decisions.md#d35-결과물-점검-도구와-기록-정리)).
 
-결과물 점검(서버를 띄우지 않는다): `uv run --project workspace python tools/probe_deliverable.py workspace`. 500 이나 예외가 있으면 종료 코드 1.
+결과물 점검(서버를 띄우지 않는다): `uv run --project workspace python src/sglab/probe_deliverable.py workspace`. 500 이나 예외가 있으면 종료 코드 1.
+
+## serve: 읽기 전용 상태 API
+
+```
+uv run sglab serve [--log-dir .sglab-run] [--port 8765]
+```
+
+실행 기록을 JSON 으로 읽는 **로컬 전용** API 이다([D38](decisions.md#d38-읽기-전용-상태-apisglab-serve)). GET 만 받고 `127.0.0.1` 에만 묶이며 다른 `Host` 는 403 이다.
+
+| 경로 | 내용 |
+|---|---|
+| `/api/health` | `{"ok": true}` |
+| `/api/runs?limit=N` | 실행 목록(최신 먼저, `runs --format json` 과 같은 키 + `commit`, `tag`, `release`) |
+| `/api/runs/<id>` | `run`(요약), `meta`, `steps`, `logs`(기록 파일 이름) |
+| `/api/runs/<id>/logs/<파일>` | 호출·게이트 기록 하나 |
+| `/api/gates` | 응답을 기다리며 멈춘 게이트(`runId`, `gate`, `stage`, 이어하기 명령) |
+| `/api/releases` | 릴리즈 목록(`version`, `runId`, `commit`, `archive`) |
 
 ## simulate·explore 의 JSON 출력
 

@@ -24,11 +24,15 @@ from typing import Any
 from .agent import READ_TOOLS, AgentConfig, AgentError, AgentResult, bash_allow_for, call_agent, tools_for_role
 from .context import as_dict
 from .loader import load_factory
+from .release import make_release
 from .runtime import ExecutionStop, ScenarioError, StageContext, StageOutcome
+from .verify import run_verify
 
 _GATE_RETRIES = 3
 
 AgentFn = Callable[..., AgentResult]
+# 에이전트 없이 sglab 이 직접 실행하는 stage 의 worker 역할(D37): verify 는 점검, custom 은 릴리즈.
+TOOL_ROLES = ('verify', 'custom')
 
 
 def check_workdir(workdir: Path, factory_root: Path) -> Path:
@@ -92,8 +96,11 @@ class AgentExecutor:
         agent: AgentFn = call_agent,
         gate_answers: dict[str, list[str]] | None = None,
         replay: Replay | None = None,
+        verify_fn: Callable[..., Any] | None = None,
+        release_fn: Callable[..., dict] | None = None,
     ):
         self.config = config
+        self.verify_fn, self.release_fn = verify_fn, release_fn  # None 이면 호출 시점의 run_verify·make_release(테스트에서 바꿔 끼울 수 있게)
         self.request = request.strip()
         self.factory_root = factory_root
         self.workers = workers  # 이름 -> {"role", "body"}
@@ -132,6 +139,9 @@ class AgentExecutor:
         return out
 
     def run_stage(self, ctx: StageContext) -> StageOutcome:
+        role = self.workers.get(ctx.worker, {}).get("role")
+        if role in TOOL_ROLES:
+            return self._tool_stage(ctx, role)
         gates = as_dict(ctx.stage.get("gates"))
         always = [g for g, d in gates.items() if not as_dict(d).get("when")]
         conditional = [g for g in gates if g not in always]
@@ -148,7 +158,6 @@ class AgentExecutor:
             required.append("next")
         schema = {"type": "object", "properties": props, "required": required}
 
-        role = self.workers.get(ctx.worker, {}).get("role")
         result = self._call(ctx, "work", self._work_prompt(ctx, gates, always, conditional, ask_next),
                             self._system(ctx), tools_for_role(role), schema)
         data = result.structured or {}
@@ -161,6 +170,44 @@ class AgentExecutor:
             meta={"costUsd": result.cost_usd, "durationMs": result.duration_ms, "turns": result.turns, "denials": result.denials,
                   **({"replayed": True} if self._was_replay else {})},
         )
+
+    def _tool_stage(self, ctx: StageContext, role: str) -> StageOutcome:
+        """에이전트 없이 sglab 이 실행하는 stage. 결과는 기록하고, 이어하기에서는 다시 실행하지 않고 재생한다(릴리즈를 두 번 하지 않는다)."""
+        event = self._next_event("work", ctx)
+        replayed = event is not None
+        if replayed:
+            data = event["result"].structured or {}
+            self.say(f"↺ {ctx.name} ({ctx.worker}) {role}  이전 실행 결과 재사용")
+        else:
+            self.say(f"▶ {ctx.name} ({ctx.worker}) {role} …")
+            started = time.monotonic()
+            data = self._run_tool(ctx, role)
+            self.say(f"  ✓ {ctx.name} {role}  {time.monotonic() - started:.1f}s")
+            self._log(ctx, "work", {"tool": role, "structured": data, "text": data["summary"], "costUsd": 0.0, "durationMs": 0, "turns": 0, "denials": []})
+        nxt = None
+        if role == "verify" and len(ctx.edges) >= 2:  # 첫 번째 전이는 통과, 두 번째는 실패(D37)
+            nxt = ctx.edges[0]["stage"] if data["data"]["passed"] else ctx.edges[1]["stage"]
+        return StageOutcome(summary=data["summary"], next=nxt, meta={
+            "costUsd": 0.0, "durationMs": 0, "turns": 0, "denials": [], "tool": role, "data": data["data"], **({"replayed": True} if replayed else {}),
+        })
+
+    def _run_tool(self, ctx: StageContext, role: str) -> dict:
+        wd = self.config.workdir
+        if role == "verify":
+            res = (self.verify_fn or run_verify)(wd)
+            return {"summary": res.summary, "data": res.to_dict()}
+        notes = self._last_summary(ctx, "release_approval") or self._last_summary(ctx, "implement") or self.request
+        try:
+            rel = (self.release_fn or make_release)(wd, self.log_dir.name if self.log_dir else "run", self.request, notes, (self.log_dir or wd.parent) / "release")
+        except Exception as err:  # noqa: BLE001 - 릴리즈 실패(git 없음 등)는 실행을 멈추고 사유를 남긴다
+            raise ExecutionStop("agent-error", f"stage '{ctx.name}' 릴리즈에 실패했습니다: {err}") from err
+        return {"summary": f"릴리즈 {rel['version']} 완료. 커밋 {str(rel['commit'])[:8]}, 아카이브 {rel['archive']}", "data": rel}
+
+    def _last_summary(self, ctx: StageContext, stage: str) -> str:
+        for step in reversed(ctx.history):
+            if step.stage == stage and step.run:
+                return str(step.run.get("summary", ""))
+        return ""
 
     def unused_gate_answers(self) -> dict[str, list[str]]:
         """쓰이지 않은 사전 지정 응답(게이트 이름 오타를 알아채기 위해)."""

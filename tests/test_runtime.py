@@ -246,9 +246,9 @@ def test_example_scenario_completes_on_operating_factory():
     from pathlib import Path
 
     root = Path(__file__).resolve().parent
-    trace = simulate(root.parent / "factory", Scenario.load(root / "fixtures" / "scenarios" / "memo-app-revise.yaml"))
+    trace = simulate(root.parent / "factory", Scenario.load(root / "fixtures" / "scenarios" / "factory-revise.yaml"))
     assert trace.status == "completed"
-    assert len(trace.steps) == 8
+    assert len(trace.steps) == 11
 
 
 class TestPolicy:

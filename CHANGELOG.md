@@ -5,7 +5,11 @@
 ## [Unreleased]
 
 ### Added
-- `sglab runs --prune --keep N [--include-incomplete] [--yes]`: 오래된 실행 기록 정리(기본은 목록만, 이어할 수 있는 기록은 남김). `tools/probe_deliverable.py`: 결과물을 서버 없이 시험하는 점검 도구(큰 id, 긴 입력, 동시 생성, 검색 질의 등). 결정 D35.
+- 산출물 저장소화(S1): 작업 폴더를 git 저장소로 다루고 완료한 실행을 커밋·`run/<id>` 태그로 남긴다(`deliverable`, `baseCommit`). `runs` 에 `commit`·`tag`·`release`. 결정 D36.
+- verify·release stage(S2): 운영 팩토리 blueprint 를 `review → verify → release_approval → release → handoff` 로 확장했다. verify(pytest + 점검 도구)·release(CHANGELOG, `v0.N` 태그, zip)는 에이전트 없이 sglab 이 실행하고 이어하기는 재생한다. 릴리즈는 사람이 `release_signoff` 게이트에서 승인한다. 점검 도구는 `src/sglab/probe_deliverable.py` 로 옮겼다. 결정 D37.
+- `sglab serve`(S3): 실행 기록을 읽는 로컬 전용 읽기 API(`/api/runs`, `/api/runs/<id>`, `/api/gates`, `/api/releases`). GET 만, 루프백 전용. 결정 D38.
+- `todo.md`: 프로젝트 목표, 층별 성숙도, 단계별 task.
+- `sglab runs --prune --keep N [--include-incomplete] [--yes]`: 오래된 실행 기록 정리(기본은 목록만, 이어할 수 있는 기록은 남김). `src/sglab/probe_deliverable.py`: 결과물을 서버 없이 시험하는 점검 도구(큰 id, 긴 입력, 동시 생성, 검색 질의 등). 결정 D35.
 - `sglab runs`: 실행 기록 폴더를 읽어 실행마다 상태·비용·호출 수·경로·루프 수·검토 결과를 요약한다(`--limit`, `--format json`). 끝까지 가지 못한 실행은 `incomplete` 로 로그에서 짐작한다. 결정 D33.
 - `run --resume <기록폴더|latest>`: 멈춘 실행(`gate-pending`, 타임아웃, 오류, `step-limit`, Ctrl+C)을 같은 기록 폴더에서 이어한다. 처음부터 다시 걸으면서 기록된 호출·게이트 응답을 재생하고 기록이 끝나는 곳부터 실행한다. 게이트 응답도 기록하고 `meta.json`(요청, 작업 폴더 등, 팩토리 지문)을 남긴다. 종료 상태 `resume-mismatch`, Ctrl+C 는 종료 코드 130. 결정 D31.
 - `run --gate-answer 게이트=응답`: 게이트 응답을 미리 지정한다(반복 가능, 방문 순서대로 소비, 소진되면 사람에게 묻는다, 쓰이지 않으면 경고, 결과 JSON 에 `gateAnswers`). 비대화형 실행에서 stdin 파이프 대신 쓴다. 결정 D28.

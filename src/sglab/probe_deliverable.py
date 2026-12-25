@@ -1,7 +1,7 @@
 """workspace 결과물(Flask 앱)을 서버 없이 시험한다. 에이전트가 못 하는 "실행 확인"의 사람/CI 쪽 대용.
 
 사용(결과물의 가상환경으로 돌려야 flask 를 쓸 수 있다):
-    uv run --project workspace python tools/probe_deliverable.py workspace
+    uv run --project workspace python src/sglab/probe_deliverable.py workspace
 
 Flask 테스트 클라이언트만 쓰므로 포트를 열지 않고, 임시 DB 파일을 새로 만들어 쓴다(결과물의 memo.db 는 건드리지 않는다).
 결과물이 `app.py` 에 `create_app(db 경로)` 또는 `create_app({"DATABASE": ...})` 를 가진다고 가정한다(운영 팩토리의 스펙).

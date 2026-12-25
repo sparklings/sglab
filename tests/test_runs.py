@@ -17,7 +17,7 @@ def write_run(base, name, *, steps=None, logs=(), status="completed", total=None
         (d / f"{i:02d}-{stage}-{kind}.json").write_text(json.dumps({"stage": stage, "kind": kind, "costUsd": cost}), encoding="utf-8")
     if steps is not None:
         run = {"totalCostUsd": total, "agentCalls": len(logs), **(extra_run or {})}
-        payload = {"status": status, "request": request, "steps": [{"stage": s, "chosen": c} for s, c in steps], "run": run}
+        payload = {"status": status, "request": request, "steps": [s if isinstance(s, dict) else {"stage": s[0], "chosen": s[1]} for s in steps], "run": run}
         (d / "run.json").write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     return d
 
@@ -124,3 +124,27 @@ class TestPrune:
 
     def test_prune_needs_keep(self, tmp_path, capsys):
         assert main(["runs", "--log-dir", str(tmp_path), "--prune"]) == 2
+
+
+class TestDeliverableFields:
+    def test_commit_tag_and_release_are_read_from_run_json(self, tmp_path):
+        d = write_run(tmp_path, "a", steps=LOOP, total=0)
+        data = json.loads((d / "run.json").read_text(encoding="utf-8"))
+        data["deliverable"] = {"commit": "abc123", "tag": "run/a", "base": None, "changedFiles": 3}
+        data["steps"].append({"stage": "release", "chosen": "handoff", "run": {"tool": "custom", "data": {"version": "v0.2", "archive": "x.zip"}}})
+        (d / "run.json").write_text(json.dumps(data), encoding="utf-8")
+        s = summarize_run(d)
+        assert (s.commit, s.tag, s.release) == ("abc123", "run/a", "v0.2")
+        assert s.to_dict()["release"] == "v0.2"
+
+    def test_absent_when_not_recorded(self, tmp_path):
+        s = summarize_run(write_run(tmp_path, "a", steps=LOOP, total=0))
+        assert (s.commit, s.tag, s.release) == (None, None, None)
+
+    def test_text_shows_release_and_tag(self, tmp_path, capsys):
+        d = write_run(tmp_path, "a", steps=LOOP, total=0)
+        data = json.loads((d / "run.json").read_text(encoding="utf-8"))
+        data["deliverable"] = {"commit": "abcdef123456", "tag": "run/a"}
+        (d / "run.json").write_text(json.dumps(data), encoding="utf-8")
+        assert main(["runs", "--log-dir", str(tmp_path)]) == 0
+        assert "run/a" in capsys.readouterr().out

@@ -18,7 +18,7 @@ OFS v0.2.0(커밋 `131a6e0`)이 답을 주지 않거나 표현이 모호한 곳�
 | 규칙 | [D14](#d14-웹훅-자격-증명-헤더-목록) 자격 증명 헤더 · [D15](#d15-게이트-응답-참조) 게이트 참조 |
 | blueprint | [D16](#d16-prompt-파일-경로) prompt 경로 · [D17](#d17-워커-포함-관계) 포함 관계 · [D18](#d18-막다른-stage) 막다른 stage |
 | 미니 런타임 | [D19](#d19-전이-선택은-시나리오가-정한다) 전이 선택 · [D20](#d20-게이트-응답은-기록만-한다) 게이트 · [D21](#d21-단계-상한) 단계 상한 · [D22](#d22-지원-범위와-거부-조건) 지원 범위 · [D23](#d23-중첩-scope) 중첩 scope · [D24](#d24-시나리오-없는-정책-모드) 정책 모드 · [D25](#d25-탐색-모드) 탐색 모드 |
-| 에이전트 실행 | [D26](#d26-실행-모델) 실행 모델 · [D27](#d27-전이-선택) 전이 선택 · [D28](#d28-게이트와-gate-pending) 게이트 · [D29](#d29-안전-장치와-그-한계) 안전 장치 · [D30](#d30-기록과-종료-상태) 기록 · [D31](#d31-이어하기) 이어하기 · [D32](#d32-리뷰어의-테스트-실행과-수정-요청-기준) 리뷰어 · [D33](#d33-실행-기록-요약sglab-runs) 실행 기록 요약 · [D34](#d34-경계-입력-규칙과-서버-실행-확인은-사람의-몫) 경계 입력·사람 확인 · [D35](#d35-결과물-점검-도구와-기록-정리) 점검 도구·기록 정리 |
+| 에이전트 실행 | [D26](#d26-실행-모델) 실행 모델 · [D27](#d27-전이-선택) 전이 선택 · [D28](#d28-게이트와-gate-pending) 게이트 · [D29](#d29-안전-장치와-그-한계) 안전 장치 · [D30](#d30-기록과-종료-상태) 기록 · [D31](#d31-이어하기) 이어하기 · [D32](#d32-리뷰어의-테스트-실행과-수정-요청-기준) 리뷰어 · [D33](#d33-실행-기록-요약sglab-runs) 실행 기록 요약 · [D34](#d34-경계-입력-규칙과-서버-실행-확인은-사람의-몫) 경계 입력·사람 확인 · [D35](#d35-결과물-점검-도구와-기록-정리) 점검 도구·기록 정리 · [D36](#d36-산출물의-git-저장소화) 산출물 저장소 · [D37](#d37-verifyrelease-stage-결정적-실행) verify·release · [D38](#d38-읽기-전용-상태-apisglab-serve) 상태 API |
 
 ---
 
@@ -334,7 +334,7 @@ OFS v0.2.0(커밋 `131a6e0`)이 답을 주지 않거나 표현이 모호한 곳�
 ### D35. 결과물 점검 도구와 기록 정리
 
 - **문제:** 에이전트는 서버를 띄우지 못하므로(D34) 결과물 확인은 사람 몫인데, 결함을 찾는 탐침이 임시 스크립트로만 있었다. 또 `.sglab-run/` 에 실행 기록이 계속 쌓인다.
-- **결정 1 (서버 권한은 열지 않는다):** 실행 확인을 자동화하되 **에이전트에게 서버 실행 권한을 주지 않는다.** 대신 사람/CI 가 돌리는 `tools/probe_deliverable.py <결과물 폴더>` 를 둔다. Flask 테스트 클라이언트만 쓰므로 포트를 열지 않고 임시 DB 를 쓴다(결과물의 `memo.db` 는 건드리지 않는다). 큰·음수·문자 id, 10만 자 입력, NUL 문자, 필드 누락, SQL 메타문자, HTML 이스케이프, 중복 제출, 동시 생성(스레드 16개), 검색 질의(`%`, `_`, 따옴표, 10만 자, 빈 값)를 시험하고 500 이나 예외가 있으면 종료 코드 1 이다. 결과물의 가상환경으로 실행한다(`uv run --project workspace python tools/probe_deliverable.py workspace`). 에이전트가 서버를 직접 띄우게 하는 것은 여전히 사용자가 따로 정할 일이다.
+- **결정 1 (서버 권한은 열지 않는다):** 실행 확인을 자동화하되 **에이전트에게 서버 실행 권한을 주지 않는다.** 대신 사람/CI 가 돌리는 `src/sglab/probe_deliverable.py <결과물 폴더>` 를 둔다. Flask 테스트 클라이언트만 쓰므로 포트를 열지 않고 임시 DB 를 쓴다(결과물의 `memo.db` 는 건드리지 않는다). 큰·음수·문자 id, 10만 자 입력, NUL 문자, 필드 누락, SQL 메타문자, HTML 이스케이프, 중복 제출, 동시 생성(스레드 16개), 검색 질의(`%`, `_`, 따옴표, 10만 자, 빈 값)를 시험하고 500 이나 예외가 있으면 종료 코드 1 이다. 결과물의 가상환경으로 실행한다(`uv run --project workspace python src/sglab/probe_deliverable.py workspace`). 에이전트가 서버를 직접 띄우게 하는 것은 여전히 사용자가 따로 정할 일이다.
 - **결정 2 (기록 정리):** `sglab runs --prune --keep N [--include-incomplete] [--yes]`. 최근 N개(1 이상)를 남기고 지울 후보를 보여 주며, `--yes` 가 있어야 실제로 지운다. 끝나지 않은 기록은 이어할 수 있으므로 기본으로 남기고, `log_dir` 바로 아래에 `meta.json` 이 있는 폴더만 지운다.
 - **측정(2026-12-25, haiku, 새 앱 8회):** 같은 요청 4회와 "제목·본문 검색" 요청 4회, 모두 D34 의 경계 규칙 적용. 점검 도구 결과:
   - 큰 id 로 500: **0/8**(D34 의 4건 포함하면 0/12, 규칙 전은 5/6). 
@@ -342,7 +342,44 @@ OFS v0.2.0(커밋 `131a6e0`)이 답을 주지 않거나 표현이 모호한 곳�
   - 검색: 4/4 가 질의 `%` 와 `_` 를 문자 그대로 다뤘다(LIKE 와일드카드 이스케이프). 결함은 1건: **10만 자 검색어가 500**(E2). 경계 규칙이 id·입력 필드만 다뤄서 질의 인자의 길이는 빠졌다.
   - NUL 문자는 3건이 저장(302·303), 1건이 400. 중복 제출·동시 생성 48건은 전부 정상.
 - **한계:** 점검 도구는 라우트가 `/create`, `/<id>/edit`, `/<id>/delete`, `/` 인 결과물(운영 팩토리 스펙)을 가정하고 검색 인자는 `q`·`query`·`search`·`keyword` 만 찾는다. 표본이 작다.
-- **구현:** `runs.plan_prune`, `runs.prune`, `cli._cmd_runs_prune`, `tools/probe_deliverable.py`.
+- **구현:** `runs.plan_prune`, `runs.prune`, `cli._cmd_runs_prune`, `src/sglab/probe_deliverable.py`.
+
+---
+
+### D36. 산출물의 git 저장소화
+
+- **문제:** 요청마다 같은 작업 폴더를 덮어써서 "어느 요청이 어떤 버전을 만들었나", 되돌리기, 릴리즈의 기준점이 없었다.
+- **결정:** 작업 폴더를 **git 저장소**로 다룬다. 에이전트가 아니라 **sglab 이** git 을 부른다(에이전트에게 git 권한은 없다, D29 불변). 커밋 작성자는 `sglab <sglab@localhost>` 로 고정해 사용자 git 설정과 섞이지 않게 한다.
+  - 실행 시작 때 `ensure_repo`: 저장소가 아니면 `git init`, `.gitignore`(`.venv/`, `__pycache__/`, `*.db` 등)는 **없을 때만** 쓴다. 이때의 HEAD 를 `meta.json` 의 `baseCommit` 으로 남긴다(이어하기는 처음 값을 쓴다).
+  - **완료(`completed`)한 실행만** 변경을 커밋하고 `run/<기록 id>` 태그를 붙인다. 결과 JSON·`run.json` 의 `deliverable`(`base`, `commit`, `tag`, `changedFiles`)에 남긴다. 바뀐 것이 없으면 커밋은 만들지 않고 태그만 현재 HEAD 에 붙는다. 멈춘 실행은 커밋하지 않는다(이어하기가 같은 폴더에서 계속한다).
+  - git 이 없거나 실패하면 **경고만 하고 실행은 계속한다.**
+- **저장소 위치:** 작업 폴더(`workspace/`)는 sglab 저장소 안에 있지만 `.gitignore` 의 `workspace/*` 로 제외돼 있어, 그 안의 저장소는 sglab 저장소와 섞이지 않는 **독립 저장소**다.
+- **한계:** 요청 간 병합·브랜치는 없다(한 줄 이력). 같은 작업 폴더를 여러 실행이 동시에 쓰면 커밋이 섞인다(동시성은 S7).
+- **구현:** `deliverable.py`(`ensure_repo`, `commit_all`, `snapshot`, `head`, `tags`), `cli._cmd_run`, `runs`(`commit`, `tag`, `release`).
+
+---
+
+### D37. verify·release stage (결정적 실행)
+
+- **문제:** 최종 목표는 산출물을 테스트하고 릴리즈하는 것인데 blueprint 가 review 에서 끝났다. 또 verify·release 는 판단이 아니라 명령이므로 에이전트로 돌릴 이유가 없다.
+- **결정 1 (결정적 stage):** worker 역할이 `verify` 이면 **점검**, `custom` 이면 **릴리즈**로 `AgentExecutor` 가 에이전트를 부르지 않고 직접 실행한다(OFS 스키마의 `workerRole` 어휘를 쓴다. `custom` 의 이 해석은 sglab 규칙이다). 호출은 비용 0 으로 `NN-<stage>-work.json` 에 기록하고(`tool`, 결과), **이어하기는 재생**하므로 릴리즈를 두 번 하지 않는다. 에이전트 호출 수(`agentCalls`)에는 세지 않는다.
+- **결정 2 (blueprint):** `review → verify → release_approval → release → handoff`. `verify` 가 실패하면 `implement` 로 돌아간다. verify 의 전이는 **첫 번째가 통과, 두 번째가 실패**다(자연어 조건이 아니라 순서로 정한다. 전이가 하나면 그 하나).
+- **결정 3 (verify):** `uv run pytest -q` 와 `src/sglab/probe_deliverable.py`(결과물이 `app.py` 의 `create_app` 을 가질 때만, 서버 없이 Flask 테스트 클라이언트로 시험)를 결과물 폴더에서 실행한다. 모두 통과해야 통과. **서버 기동 스모크는 하지 않는다**(격리 전, D34).
+- **결정 4 (릴리즈 승인):** `release_approval` stage(foreman)가 릴리즈 노트 초안을 쓰고, 게이트 `release_signoff`(조건 없음, 항상 열림)에서 **사람이 승인**한다. `approved` 면 `release`, 그 밖의 응답은 릴리즈 없이 `handoff`(응답에 따라 판단은 decide 호출이 한다).
+- **결정 5 (릴리즈):** 결과물 저장소에 `CHANGELOG.md` 맨 위에 항목을 추가해 커밋하고, `v0.N` 태그(기존 `v0.*` 의 최댓값+1), `git archive` 로 만든 zip 을 기록 폴더의 `release/` 에 둔다. 서버 업로드나 패키지 저장소 배포는 하지 않는다.
+- **한계:** 점검 도구는 운영 팩토리의 라우트 규약을 가정한다. verify 가 실패해 implement 로 돌아가는 횟수에는 별도 상한이 없고 전체 방문 상한(50)에 기댄다. 운영 팩토리만 고쳤고 `templates/memo-app` 은 그대로다.
+- **구현:** `verify.py`, `release.py`, `executor.AgentExecutor._tool_stage`, `factory/factory.yaml`(`verify`, `release_approval`, `release`), `factory/workers/verifier`, `factory/workers/releaser`. 시험용 시나리오 `tests/fixtures/scenarios/factory-revise.yaml`.
+
+---
+
+### D38. 읽기 전용 상태 API (`sglab serve`)
+
+- **문제:** 대시보드와 웹 UI 가 읽을 계약이 없었다(기록은 파일이고 `runs` 는 텍스트·JSON 출력뿐).
+- **결정:** `sglab serve` 는 표준 라이브러리 `http.server` 로 **GET 만** 받는 JSON API 를 연다. 경로: `/api/health`, `/api/runs[?limit=]`, `/api/runs/<id>`(요약·meta·steps·기록 파일 이름), `/api/runs/<id>/logs/<파일>`, `/api/gates`(응답을 기다리며 멈춘 게이트와 이어하기 명령), `/api/releases`. 응답 키는 `runs --format json` 과 같다.
+- **보안(로컬 전용 가정):** 인증이 없으므로 **루프백 주소에만** 묶는다(`127.0.0.1`, `localhost`, `::1` 외 주소는 거부). `Host` 헤더가 로컬이 아니면 403(DNS 리바인딩 방어). 쓰기 메서드는 405. 실행 id 와 기록 파일 이름은 정해진 문자만 허용해 경로 이탈을 막는다. 여러 사람이 쓰는 서버로 바꾸면 인증을 먼저 정한다.
+- **게이트 응답·실행 시작(POST)은 이 단계에 없다.** 웹 UI(S5)에서 백그라운드 실행 관리와 함께 정한다.
+- **한계:** `/api/gates` 는 `run.json` 의 멈춤 메시지를 읽어 만든다(구조화된 필드가 아니라 문장에서 뽑는다). 진행 중인 실행은 `run.json` 이 없어 `incomplete` 로 보인다.
+- **구현:** `server.py`(`route`, `make_server`), `cli._cmd_serve`.
 
 ---
 

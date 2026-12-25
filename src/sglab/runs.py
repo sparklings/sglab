@@ -29,6 +29,9 @@ class RunSummary:
     cost: float = 0.0
     replayed: int = 0  # 이어하기로 재사용한 호출 수
     new_cost: float | None = None  # 이어하기 때 이번 실행에서 새로 쓴 비용
+    commit: str | None = None  # 산출물 스냅숏 커밋(D36)
+    tag: str | None = None  # `run/<id>`
+    release: str | None = None  # 릴리즈한 버전(v0.N), 없으면 None
     started_at: str = ""
     model: str = ""
 
@@ -71,6 +74,12 @@ def summarize_run(d: Path) -> RunSummary:
         s.cost = float(run.get("totalCostUsd") or 0.0)
         s.replayed = int(run.get("replayedCalls", 0))
         s.new_cost = run.get("newCostUsd")
+        dv = result.get("deliverable") if isinstance(result.get("deliverable"), dict) else {}
+        s.commit, s.tag = dv.get("commit"), dv.get("tag")
+        for x in steps:  # 릴리즈 stage 는 run.data 에 버전을 남긴다(D37)
+            data = (x.get("run") or {}).get("data") if isinstance(x, dict) else None
+            if isinstance(data, dict) and data.get("version"):
+                s.release = str(data["version"])
     else:  # 중단된 기록: 로그 파일로 짐작한다(work 로그가 stage 방문 하나)
         s.path = [stage for stage, kind, _ in logs if kind == "work"]
         s.calls = len(called)
@@ -95,6 +104,8 @@ def format_runs(runs: list[RunSummary]) -> str:
         extra = f", 재사용 {r.replayed}회·이번 ${r.new_cost:.4f}" if r.replayed and r.new_cost is not None else ""
         lines.append(f"{r.id}  {r.status:<13} ${r.cost:.4f}  호출 {r.calls}  루프 {r.loops}{extra}")
         lines.append(f"    경로: {' → '.join(r.path) or '(없음)'}")
+        if r.tag or r.release:
+            lines.append(f"    산출물: {r.tag or '-'}" + (f"  커밋 {r.commit[:8]}" if r.commit else "") + (f"  릴리즈 {r.release}" if r.release else ""))
         if r.verdicts:
             lines.append(f"    검토 결과: {' → '.join(r.verdicts)}")
         lines.append(f"    요청: {req}")
