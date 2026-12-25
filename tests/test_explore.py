@@ -143,3 +143,49 @@ class TestCli:
     def test_bad_limit_exits_two(self, capsys, memo_app, value):
         assert main(["explore", str(memo_app), "--limit", value]) == 2
         assert "limit" in capsys.readouterr().err
+
+
+class TestJsonOutput:
+    """`explore --format json`: 키 이름은 공개 계약이다(docs/usage.md)."""
+
+    def run(self, capsys, *argv):
+        import json
+
+        code = main(["explore", *argv, "--format", "json"])
+        out = capsys.readouterr()
+        return code, (json.loads(out.out) if out.out.strip() else None), out.err
+
+    def test_healthy_factory(self, capsys, memo_app):
+        code, data, _ = self.run(capsys, str(memo_app))
+        assert code == 0
+        assert set(data) == {
+            "root", "ok", "canComplete", "truncated", "reachableStages",
+            "paths", "loops", "traps", "unreachable", "unsupported",
+        }
+        assert data["ok"] is True and data["canComplete"] is True and data["truncated"] is False
+        assert data["reachableStages"] == 5
+        assert sorted(data["paths"]) == [
+            ["triage", "handoff"],
+            ["triage", "implement", "review", "handoff"],
+            ["triage", "spec", "implement", "review", "handoff"],
+        ]
+        loops = {tuple(sorted(lp["stages"])): lp["escapable"] for lp in data["loops"]}
+        assert loops == {("spec",): True, ("implement", "review"): True}
+        assert data["traps"] == [] and data["unreachable"] == [] and data["unsupported"] == []
+
+    def test_trap_exits_one_and_is_listed(self, capsys, factory_copy):
+        edit_text(factory_copy / "factory.yaml", "        - stage: handoff\n          when: 수정 없이 통과한 경우.\n", "")
+        code, data, _ = self.run(capsys, str(factory_copy))
+        assert code == 1
+        assert data["ok"] is False and data["traps"] == ["implement", "review", "spec"]
+        assert all(lp["escapable"] is False for lp in data["loops"])
+
+    def test_truncation_flag(self, capsys, memo_app):
+        _, data, _ = self.run(capsys, str(memo_app), "--limit", "1")
+        assert data["truncated"] is True and len(data["paths"]) == 1
+
+    def test_input_error_is_not_json_and_exits_two(self, capsys, factory_copy):
+        (factory_copy / "stages" / "review.md").unlink()
+        code, data, err = self.run(capsys, str(factory_copy))
+        assert code == 2 and data is None
+        assert "탐색하지 못했습니다" in err

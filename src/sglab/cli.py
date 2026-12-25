@@ -48,6 +48,10 @@ def _cmd_validate(args: argparse.Namespace) -> int:
     return 0
 
 
+def _print_json(payload: dict) -> None:
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+
+
 def _cmd_simulate(args: argparse.Namespace) -> int:
     if args.scenario is None and args.policy is None:
         print("실행하지 못했습니다: --scenario 또는 --policy 중 하나는 필요합니다.", file=sys.stderr)
@@ -64,7 +68,10 @@ def _cmd_simulate(args: argparse.Namespace) -> int:
     except (ScenarioError, FileNotFoundError) as err:
         print(f"실행하지 못했습니다: {err}", file=sys.stderr)
         return 2
-    print(trace.format())
+    if args.format == "json":
+        _print_json({"root": str(args.root.resolve()), **trace.to_dict()})
+    else:
+        print(trace.format())
     return 0 if trace.status == "completed" else 1
 
 
@@ -74,7 +81,10 @@ def _cmd_explore(args: argparse.Namespace) -> int:
     except (ScenarioError, FileNotFoundError) as err:
         print(f"탐색하지 못했습니다: {err}", file=sys.stderr)
         return 2
-    print(result.format())
+    if args.format == "json":
+        _print_json({"root": str(args.root.resolve()), **result.to_dict()})
+    else:
+        print(result.format())
     return 0 if result.ok else 1
 
 
@@ -92,10 +102,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--scenario", type=Path, help="분기와 게이트 응답을 적은 YAML")
     s.add_argument("--policy", choices=POLICIES, help="시나리오에 없는 분기를 대신 고르는 정책(loop=순환 시험)")
     s.add_argument("--max-steps", type=int, help="전체 방문 상한(기본 50, 시나리오의 maxSteps 보다 우선)")
+    s.add_argument("--format", choices=["text", "json"], default="text", help="출력 형식(json 은 기계가 읽는 출력)")
     s.set_defaults(func=_cmd_simulate)
     e = sub.add_parser("explore", help="blueprint 의 모든 경로·순환·막다른 stage 를 분석한다(시나리오 불필요)")
     e.add_argument("root", type=Path, help="factory.yaml 이 있는 디렉터리")
     e.add_argument("--limit", type=int, default=DEFAULT_LIMIT, help=f"나열할 완료 경로의 최대 개수(기본 {DEFAULT_LIMIT})")
+    e.add_argument("--format", choices=["text", "json"], default="text", help="출력 형식(json 은 기계가 읽는 출력)")
     e.set_defaults(func=_cmd_explore)
     return parser
 

@@ -33,7 +33,7 @@ uv run sglab validate <팩토리 루트> [--format text|json] [--strict] [-v]
 ## simulate: blueprint 따라가 보기
 
 ```
-uv run sglab simulate <팩토리 루트> [--scenario <시나리오.yaml>] [--policy first|last|loop] [--max-steps N]
+uv run sglab simulate <팩토리 루트> [--scenario <시나리오.yaml>] [--policy first|last|loop] [--max-steps N] [--format text|json]
 ```
 
 에이전트는 실행하지 않는다. 분기와 게이트 응답을 **시나리오 파일**이 미리 정하고, 방문 경로를 출력한다.
@@ -75,7 +75,7 @@ uv run sglab simulate factory --policy loop --max-steps 8   # spec 수정 루프
 ## explore: 모든 경로 분석
 
 ```
-uv run sglab explore <팩토리 루트> [--limit N]
+uv run sglab explore <팩토리 루트> [--limit N] [--format text|json]
 ```
 
 시나리오 없이 blueprint 를 상태 그래프로 보고 전체를 분석한다([D25](decisions.md#d25-탐색-모드)). 모든 간선이 가능하다고 가정한다.
@@ -103,6 +103,57 @@ start 에서 도달할 수 없는 stage: 없음
 
 종료 코드: end 에 도달할 수 있고 막다른 stage 가 없으면 0, 아니면 1, 입력 오류(검증 오류가 있는 팩토리, `--limit` 이 1 미만)는 2.
 정책 모드가 "이 경로에서 순환한다"를 보여 준다면, 탐색 모드는 "어떤 경로에도 순환이 없다/있다"를 보여 준다. 반면 `when` 의 참거짓은 모르므로 **실제로 일어날지는 알 수 없다**.
+
+## simulate·explore 의 JSON 출력
+
+두 명령 모두 `--format json` 으로 기계가 읽는 출력을 낸다(`validate` 와 같은 방식). 기본은 `text` 다.
+**키 이름은 공개 계약**이므로 바꾸려면 이 절과 `CHANGELOG.md` 를 함께 고친다. 키는 camelCase, 한글은 그대로(비이스케이프) 출력한다.
+종료 코드는 텍스트 모드와 같고, 입력 오류(종료 코드 2)는 **JSON 이 아니라 stderr 문장**이며 stdout 은 비어 있다.
+
+`simulate`:
+
+```json
+{
+  "root": "C:\\Cloud Files\\sglab\\factory",
+  "status": "step-limit",
+  "message": "3단계를 넘어서 멈췄습니다(순환이 끝나지 않음). 반복된 stage: spec×2.",
+  "steps": [
+    {"stage": "triage", "worker": "triager", "scope": [], "isScope": false, "gates": {}, "chosen": "spec"}
+  ]
+}
+```
+
+| 키 | 뜻 |
+|---|---|
+| `status` | `completed` `stuck` `invalid-choice` `step-limit` `unsupported` |
+| `message` | 멈춘 사유. `completed` 면 빈 문자열 |
+| `steps[].scope` | 이 stage 를 감싼 중첩 scope stage 들(바깥부터). 루트면 `[]` |
+| `steps[].isScope` | 안쪽 `stages` 를 가진 중첩 scope stage 인가 |
+| `steps[].gates` | 이 방문에서 받은 게이트 응답(`{게이트: 응답}`). 없으면 `{}` |
+| `steps[].chosen` | 이 stage 를 떠나며 고른 대상(`end` 포함). 고르기 전에 멈췄으면 `null` |
+
+`explore`:
+
+```json
+{
+  "root": "...", "ok": true, "canComplete": true, "truncated": false, "reachableStages": 5,
+  "paths": [["triage", "handoff"]],
+  "loops": [{"stages": ["spec"], "escapable": true}],
+  "traps": [], "unreachable": [], "unsupported": []
+}
+```
+
+| 키 | 뜻 |
+|---|---|
+| `ok` | end 에 도달할 수 있고 막다른 stage 가 없다(종료 코드 0 의 조건) |
+| `canComplete` | start 에서 end 에 도달할 수 있는가 |
+| `truncated` | 완료 경로 나열이 `--limit` 에서 멈췄는가(판정과 순환 분석은 영향 없음) |
+| `paths` | 완료 경로. 중첩 scope 의 안쪽 stage 는 `handoff/a` 처럼 표시 |
+| `loops[].stages` | 서로 되돌아올 수 있는 stage 묶음. 순서가 아니라 집합으로 읽는다 |
+| `loops[].escapable` | 그 안에서 end 로 나갈 수 있는가 |
+| `traps` · `unreachable` · `unsupported` | 막다른 stage · start 에서 닿지 않는 stage · 공유 blueprint(`extends`)라 분석하지 못한 stage |
+
+PowerShell 에서는 `uv run sglab explore factory --format json | ConvertFrom-Json` 으로 바로 객체가 된다.
 
 ## 종료 코드
 

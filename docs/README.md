@@ -104,8 +104,8 @@ Warp 의 예제 저장소도 예제 디렉터리를 통째로 복사해 자기 �
 | 항목 | 상태 |
 |---|---|
 | P0 파서 + 검증기 | 완료 |
-| 미니 런타임 | `simulate`(시나리오·정책, 중첩 scope), `explore`(모든 경로 분석) 구현. 에이전트 실행은 하지 않음 |
-| 테스트 | 185 통과, 1 skip (`uv run pytest -q`) |
+| 미니 런타임 | `simulate`(시나리오·정책, 중첩 scope), `explore`(모든 경로 분석) 구현. 둘 다 `--format json` 지원. 에이전트 실행은 하지 않음 |
+| 테스트 | 195 통과, 1 skip (`uv run pytest -q`) |
 | 문서 | `docs/` 8종 |
 | 운영 팩토리 `factory/` | 메모 앱(Flask + SQLite, CRUD) 프로젝트용으로 설정함 (`sglab validate factory` 진단 0건) |
 

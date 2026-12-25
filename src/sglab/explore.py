@@ -38,6 +38,9 @@ class Loop:
     stages: list[str]  # 순환을 이루는 stage 들(발견 순서)
     escapable: bool  # 순환 안에서 end 로 나갈 수 있는가
 
+    def to_dict(self) -> dict[str, Any]:
+        return {"stages": list(self.stages), "escapable": self.escapable}
+
     def describe(self) -> str:
         """순환은 SCC(서로 되돌아올 수 있는 묶음)라서 3개 이상이면 순서가 하나로 정해지지 않는다. 화살표로 순서를 꾸미지 않는다."""
         if len(self.stages) == 1:
@@ -62,6 +65,20 @@ class ExploreResult:
     def ok(self) -> bool:
         """end 에 도달할 수 있고 막다른 stage 가 없다. 순환과 도달 불가 stage 는 실패로 보지 않는다."""
         return self.can_complete and not self.traps
+
+    def to_dict(self) -> dict[str, Any]:
+        """`explore --format json`. 키 이름은 공개 계약이다(docs/usage.md)."""
+        return {
+            "ok": self.ok,
+            "canComplete": self.can_complete,
+            "truncated": self.truncated,
+            "reachableStages": self.reachable_stages,
+            "paths": [list(p) for p in self.paths],
+            "loops": [lp.to_dict() for lp in self.loops],
+            "traps": list(self.traps),
+            "unreachable": list(self.unreachable),
+            "unsupported": list(self.unsupported),
+        }
 
     def format(self) -> str:
         out = [f"탐색 결과 — 도달 가능한 stage {self.reachable_stages}개"]

@@ -237,6 +237,9 @@ uv run sglab validate $work
 - `validate`: 같은 문제를 `bp.stage-dead-end` **경고 3건**으로 알리지만 오류는 0건이라 **종료 코드 0**이다(스펙 밖 확장 검사라 경고).
 
 둘은 같은 결함을 다른 방식으로 본다. `validate` 는 스펙이 허용하는지(형식과 규칙)를, `explore` 는 어느 경로로 가도 끝나는지(흐름)를 본다.
+두 명령 모두 `--format json` 으로 기계가 읽는 출력을 낸다. 예: `(uv run sglab explore templates\memo-app --format json | ConvertFrom-Json).paths`
+(키 목록은 [usage.md](usage.md)).
+
 `explore` 는 중첩 scope 까지 따라가며, `when` 의 참거짓을 모르므로 "일어날 수 **있는** 일"의 상한이라는 점도 기억한다([decisions.md](decisions.md) D25).
 
 ## 13단계: 정리

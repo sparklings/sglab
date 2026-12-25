@@ -332,3 +332,58 @@ class TestPolicyCli:
     def test_non_positive_max_steps_is_input_error(self, capsys, memo_app, value):
         assert main(["simulate", str(memo_app), "--policy", "loop", "--max-steps", value]) == 2
         assert "max-steps" in capsys.readouterr().err
+
+
+class TestJsonOutput:
+    """`simulate --format json`: 기계가 읽는 출력. 키 이름은 공개 계약이다(docs/usage.md)."""
+
+    def run(self, capsys, *argv):
+        import json
+
+        code = main(["simulate", *argv, "--format", "json"])
+        out = capsys.readouterr()
+        return code, (json.loads(out.out) if out.out.strip() else None), out.err
+
+    def test_completed_run(self, capsys, memo_app, tmp_path):
+        sc = tmp_path / "s.yaml"
+        sc.write_text("transitions:\n  triage: [implement]\n  review: [handoff]\n", encoding="utf-8")
+        code, data, _ = self.run(capsys, str(memo_app), "--scenario", str(sc))
+        assert code == 0
+        assert data["status"] == "completed" and data["message"] == ""
+        assert [s["stage"] for s in data["steps"]] == ["triage", "implement", "review", "handoff"]
+        assert data["steps"][0] == {
+            "stage": "triage", "worker": "triager", "scope": [], "isScope": False, "gates": {}, "chosen": "implement",
+        }
+        assert data["root"].endswith("memo-app")
+
+    def test_incomplete_run_keeps_exit_code_and_reason(self, capsys, memo_app):
+        code, data, _ = self.run(capsys, str(memo_app), "--policy", "loop", "--max-steps", "4")
+        assert code == 1
+        assert data["status"] == "step-limit" and "spec" in data["message"]
+        assert len(data["steps"]) == 4
+
+    def test_gates_and_nested_scope_are_structured(self, capsys, factory_copy, tmp_path):
+        nested_factory(factory_copy)
+        sc = tmp_path / "s.yaml"  # 앞 경로는 시나리오가, 안쪽 a 의 선택(b)은 first 정책이 고른다
+        sc.write_text("transitions:\n  triage: [implement]\n  review: [handoff]\n", encoding="utf-8")
+        code, data, _ = self.run(capsys, str(factory_copy), "--scenario", str(sc), "--policy", "first")
+        assert code == 0
+        by_stage = {s["stage"]: s for s in data["steps"]}
+        assert by_stage["handoff"]["isScope"] is True and by_stage["handoff"]["scope"] == []
+        assert by_stage["a"]["scope"] == ["handoff"] and by_stage["a"]["isScope"] is False
+
+    def test_gate_responses_are_a_mapping(self, capsys, memo_app, tmp_path):
+        sc = tmp_path / "s.yaml"
+        sc.write_text("transitions:\n  triage: [spec]\n  spec: [implement]\ngates:\n  schema_signoff: [approved]\n", encoding="utf-8")
+        _, data, _ = self.run(capsys, str(memo_app), "--scenario", str(sc), "--max-steps", "3")
+        spec = next(s for s in data["steps"] if s["stage"] == "spec")
+        assert spec["gates"] == {"schema_signoff": "approved"}
+
+    def test_input_error_is_not_json_and_exits_two(self, capsys, memo_app):
+        code, data, err = self.run(capsys, str(memo_app))  # --scenario 도 --policy 도 없음
+        assert code == 2 and data is None
+        assert "실행하지 못했습니다" in err
+
+    def test_text_stays_the_default(self, capsys, memo_app):
+        assert main(["simulate", str(memo_app), "--policy", "last"]) == 0
+        assert "상태:" in capsys.readouterr().out

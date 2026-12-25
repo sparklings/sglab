@@ -20,6 +20,7 @@ uv run sglab validate <경로> --strict -v       # 경고도 실패로, 정보�
 uv run sglab simulate factory --scenario tests/fixtures/scenarios/memo-app-revise.yaml   # blueprint 따라가기
 uv run sglab simulate factory --policy loop --max-steps 8   # 시나리오 없이 순환 시험(step-limit 로 멈춤)
 uv run sglab explore factory                    # 모든 경로·순환·막다른 stage 분석
+uv run sglab explore factory --format json      # simulate 도 같다. 기계가 읽는 출력
 ```
 
 종료 코드(`validate`): `0` 통과 · `1` 검증 오류(`--strict`면 경고 포함) · `2` 검증을 수행하지 못함.

@@ -15,6 +15,7 @@
   `docs/overview.md` 는 `docs/README.md` 에 통합했다.
 
 ### Added
+- `simulate` 와 `explore` 에 `--format json`. 키 이름은 공개 계약이며 `docs/usage.md` 에 기록했다. 입력 오류(종료 코드 2)는 JSON 이 아니라 stderr 로 알린다.
 - 튜토리얼에 simulate·explore 실습(10~12단계)을 추가했다(시나리오 따라가기, 멈추는 경우, 정책으로 순환 시험, `validate` 와 `explore` 의 차이). README, `docs/` 의 범위·폴더·현황 서술과 AGENTS.md 를 현재 구현에 맞게 갱신했다.
 - 탐색 모드: `sglab explore <팩토리>`. 시나리오 없이 모든 완료 경로, 순환(SCC), 막다른 stage, 도달 불가 stage 를 분석한다(중첩 scope 포함). 결정 D25.
 - 시나리오 없이 순환을 시험하는 정책 모드: `sglab simulate --policy first|last|loop`, `--max-steps`, 시나리오의 `policy`. 상한에 닿으면 반복된 stage 를 알린다. 결정 D24.

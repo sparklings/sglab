@@ -95,12 +95,26 @@ class Step:
     scope: tuple[str, ...] = ()  # 이 stage 를 감싼 중첩 scope stage 들(바깥부터). 루트면 빈 튜플
     is_scope: bool = False  # 안쪽 stages 를 가진 중첩 scope stage 인가
 
+    def to_dict(self) -> dict[str, Any]:
+        """`simulate --format json` 의 한 단계. 키 이름은 공개 계약이다(docs/usage.md)."""
+        return {
+            "stage": self.stage,
+            "worker": self.worker,
+            "scope": list(self.scope),
+            "isScope": self.is_scope,
+            "gates": dict(self.gates),
+            "chosen": self.chosen,
+        }
+
 
 @dataclass
 class Trace:
     status: Status = "completed"
     message: str = ""
     steps: list[Step] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"status": self.status, "message": self.message, "steps": [s.to_dict() for s in self.steps]}
 
     def format(self) -> str:
         lines = []
