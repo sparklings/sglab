@@ -113,7 +113,7 @@ uv run sglab run <팩토리 루트> (--request "<요청>" | --request-file <파�
 ```
 
 요청 하나를 blueprint 끝까지 **실제 에이전트(Claude Code CLI)** 로 실행한다. **비용이 들고, 격리가 없어 사용자 계정 권한으로 돈다.**
-규칙은 [decisions.md](decisions.md) 의 D26~D42 이다.
+규칙은 [decisions.md](decisions.md) 의 D26~D44 이다.
 
 | 인자·옵션 | 뜻 |
 |---|---|
@@ -175,21 +175,23 @@ uv run sglab runs [--log-dir .sglab-run] [--limit 20] [--format text|json]
 ## serve: 대시보드, 읽기 전용 API, 웹 UI
 
 ```
-uv run sglab serve [--log-dir .sglab-run] [--port 8765]                 # 대시보드 + 읽기 전용 API
+uv run sglab serve [--log-dir .sglab-run] [--port 3944]                 # 대시보드 + 읽기 전용 API
 uv run sglab serve --control [--factory factory] [--workdir workspace]   # + 웹에서 실행·게이트 응답·이어하기
-                   [--model ...] [--stage-timeout 900] [--max-steps 50] [--max-cost USD] [--retries N] [--max-verify-failures N]
+                   [--preview-port 4000] [--model ...] [--stage-timeout 900] [--max-steps 50] [--max-cost USD] [--retries N] [--max-verify-failures N]
 ```
 
-브라우저에서 `http://127.0.0.1:8765/` 를 연다([D39](decisions.md#d39-대시보드)). `--control` 이면 새 요청 입력, 게이트 응답, 이어하기 버튼이 생긴다([D40](decisions.md#d40-웹-ui와-실행-제어)).
+브라우저에서 `http://127.0.0.1:3944/` 를 연다([D39](decisions.md#d39-대시보드)). `--control` 이면 새 요청 입력, 게이트 응답, 이어하기 버튼이 생긴다([D40](decisions.md#d40-웹-ui와-실행-제어)).
 **에이전트가 사용자 계정 권한으로 작업 폴더에서 실행되고 비용이 든다**(격리 없음). 작업 폴더·팩토리·모델·타임아웃은 시작 인자로만 정하고 웹에서는 바꿀 수 없으며, 권한 모드는 항상 `acceptEdits` 이다. 한 번에 하나만 실행하고 나머지는 대기열에서 기다린다([D42](decisions.md#d42-웹-요청-대기열), 서버를 다시 켜도 유지, 대시보드에서 취소). `serve --control` 의 `--max-cost`·`--retries`·`--max-verify-failures` 는 서버가 띄우는 모든 실행에 걸린다.
 
 `--control` 없이는 읽기 전용이라 POST 는 403 이다. JSON 으로 제어하려면 `POST /api/runs {"request": "..."}`, `/api/runs/<id>/gate {"answer": "approved"}`, `/api/runs/<id>/resume` 에 `X-Sglab-Token` 헤더가 필요하다(토큰은 대시보드의 폼에만 나온다).
 `run --run-id <이름>` 으로 기록 폴더 이름을 정할 수 있다(웹이 쓴다).
 
+**결과물 미리보기([D44](decisions.md#d44-결과물-미리보기와-포트)):** 대시보드의 "결과물 미리보기" 에서 `--control` 일 때 "결과물 서버 시작" 을 누르면 작업 폴더의 결과물(Flask 앱)이 `http://127.0.0.1:4000/` 에 열리고(`--preview-port` 로 변경), "결과물 열기" 링크가 새 창으로 연다. 끝내기 버튼이나 서버 종료로 끝난다. 격리는 하지 않는다([D43](decisions.md#d43-격리하지-않는다)).
+
 ### 읽기 전용 API
 
 ```
-uv run sglab serve [--log-dir .sglab-run] [--port 8765]
+uv run sglab serve [--log-dir .sglab-run] [--port 3944]
 ```
 
 실행 기록을 JSON 으로 읽는 **로컬 전용** API 이다([D38](decisions.md#d38-읽기-전용-상태-apisglab-serve)). GET 만 받고 `127.0.0.1` 에만 묶이며 다른 `Host` 는 403 이다.
@@ -202,6 +204,7 @@ uv run sglab serve [--log-dir .sglab-run] [--port 8765]
 | `/api/runs/<id>/logs/<파일>` | 호출·게이트 기록 하나 |
 | `/api/gates` | 응답을 기다리며 멈춘 게이트(`runId`, `gate`, `stage`, 이어하기 명령) |
 | `/api/releases` | 릴리즈 목록(`version`, `runId`, `commit`, `archive`) |
+| `/api/preview` | 결과물 미리보기 상태(`state`, `port`, `url`, `message`, `canStart`) |
 
 ## simulate·explore 의 JSON 출력
 

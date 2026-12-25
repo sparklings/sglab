@@ -30,6 +30,7 @@ from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
 from . import ui
 from .jobs import JobBusy, JobError, JobManager
+from .preview import PreviewManager
 from .runs import _log_files, _read_json, list_runs, summarize_run
 
 MAX_BODY = 65536
@@ -102,7 +103,7 @@ def _detail(log_dir: Path, run_id: str, jobs: JobManager | None) -> dict | None:
             "pendingGate": result.get("pendingGate") if isinstance(result.get("pendingGate"), dict) else None, "progress": _progress(d)}
 
 
-def route(log_dir: Path, target: str, jobs: JobManager | None = None) -> tuple[int, object]:
+def route(log_dir: Path, target: str, jobs: JobManager | None = None, preview: PreviewManager | None = None) -> tuple[int, object]:
     """요청 경로(쿼리 포함)를 (상태 코드, JSON 값)으로 바꾼다. HTTP 와 무관해 그대로 시험할 수 있다."""
     parts = urlsplit(target)
     segs = [unquote(s) for s in parts.path.strip("/").split("/")]
@@ -120,6 +121,8 @@ def route(log_dir: Path, target: str, jobs: JobManager | None = None) -> tuple[i
         if limit is not None and limit < 1:
             return 400, {"error": "limit 은 1 이상이어야 합니다"}
         return 200, _listing(log_dir, jobs, limit)
+    if rest == ["preview"]:
+        return 200, preview.status() if preview else {"state": "unsupported", "message": "미리보기가 설정되지 않았습니다."}
     if rest == ["queue"]:
         return 200, jobs.queue_info() if jobs else []
     if rest == ["gates"]:
@@ -148,8 +151,8 @@ def _redirect_target(run_id: str | None, msg: str | None) -> str:
     return base + (f"?{urlencode({'msg': msg})}" if msg else "")
 
 
-def make_server(log_dir: Path, host: str = "127.0.0.1", port: int = 8765, *, jobs: JobManager | None = None,
-                token: str | None = None) -> ThreadingHTTPServer:
+def make_server(log_dir: Path, host: str = "127.0.0.1", port: int = 3944, *, jobs: JobManager | None = None,
+                token: str | None = None, preview: PreviewManager | None = None) -> ThreadingHTTPServer:
     if host not in LOOPBACK:
         raise ValueError(f"루프백 주소({', '.join(LOOPBACK)})에만 열 수 있습니다: {host}")
     secret = token or secrets.token_urlsafe(24)
@@ -186,7 +189,7 @@ def make_server(log_dir: Path, host: str = "127.0.0.1", port: int = 8765, *, job
                 return self._json(403, {"error": "로컬 주소로만 접근할 수 있습니다"})
             parts = urlsplit(self.path)
             if parts.path.startswith("/api"):
-                code, body = route(log_dir, self.path, jobs)
+                code, body = route(log_dir, self.path, jobs, preview)
                 return self._json(code, body)
             msg = (parse_qs(parts.query).get("msg") or [None])[0]
             msg = msg[:300] if msg else None
@@ -195,7 +198,7 @@ def make_server(log_dir: Path, host: str = "127.0.0.1", port: int = 8765, *, job
             if parts.path == "/":
                 runs = _listing(log_dir, jobs)
                 return self._html(200, ui.dashboard(runs, _gates(log_dir, jobs), _releases(log_dir), queue=jobs.queue_info() if jobs else [], control=control, token=secret if control else "",
-                                                    workdir=workdir, msg=msg))
+                                                    workdir=workdir, msg=msg, preview=preview.status() if preview else None))
             if len(segs) == 2 and segs[0] == "runs":
                 detail = _detail(log_dir, segs[1], jobs)
                 if detail is not None:
@@ -260,6 +263,11 @@ def make_server(log_dir: Path, host: str = "127.0.0.1", port: int = 8765, *, job
             assert jobs is not None
             run_id: str | None = None
             try:
+                if len(segs) == 3 and segs[0] in ("api", "ui") and segs[1] == "preview" and segs[2] in ("start", "stop"):
+                    if preview is None:
+                        raise JobError("미리보기가 설정되지 않았습니다.")
+                    preview.start() if segs[2] == "start" else preview.stop()
+                    return self._json(202, preview.status()) if segs[0] == "api" else self._see_other(_redirect_target(None, "결과물 서버를 시작합니다." if segs[2] == "start" else "결과물 서버를 끝냈습니다."))
                 if segs == ["api", "runs"] or segs == ["ui", "run"]:
                     run_id = jobs.start(str(data.get("request", "")))
                     queued = any(q["runId"] == run_id for q in jobs.queue_info())
@@ -294,8 +302,8 @@ def make_server(log_dir: Path, host: str = "127.0.0.1", port: int = 8765, *, job
 
     server = ThreadingHTTPServer((host, port), Handler)
     server.token = secret  # type: ignore[attr-defined]
+    stop = threading.Event()
     if jobs is not None:
-        stop = threading.Event()
         jobs.pump()  # 이전 서버가 남긴 대기열이 있으면 바로 이어서 시작한다
 
         def pump_loop() -> None:
@@ -306,6 +314,13 @@ def make_server(log_dir: Path, host: str = "127.0.0.1", port: int = 8765, *, job
                     pass
 
         threading.Thread(target=pump_loop, daemon=True, name="sglab-queue").start()
-        close = server.server_close
-        server.server_close = lambda: (stop.set(), close())  # type: ignore[method-assign]
+    close = server.server_close
+
+    def close_all() -> None:
+        stop.set()
+        if preview is not None:
+            preview.close()  # 우리가 띄운 결과물 서버를 남기지 않는다
+        close()
+
+    server.server_close = close_all  # type: ignore[method-assign]
     return server

@@ -21,10 +21,11 @@ th,td{padding:7px 10px;border-bottom:1px solid var(--line);text-align:left;verti
 tr:last-child td{border-bottom:0}.mut{color:var(--mut)}.num{text-align:right;white-space:nowrap}.path{font-size:12px;color:var(--mut)}
 .badge{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;border:1px solid var(--line)}
 .completed{color:var(--ok);border-color:var(--ok)}.running{color:var(--acc);border-color:var(--acc)}.gate-pending{color:var(--warn);border-color:var(--warn)}
-.incomplete,.cost-limit,.verify-failed,.agent-error,.agent-timeout,.step-limit,.invalid-choice,.resume-mismatch,.agent-not-found{color:var(--bad);border-color:var(--bad)}
+.failed,.incomplete,.cost-limit,.verify-failed,.agent-error,.agent-timeout,.step-limit,.invalid-choice,.resume-mismatch,.agent-not-found{color:var(--bad);border-color:var(--bad)}
 .bar{height:6px;background:var(--acc);border-radius:3px;min-width:1px}.panel{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:14px;margin-bottom:12px}
 textarea,input[type=text]{width:100%;padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg);font:inherit}
 button{padding:7px 14px;border:0;border-radius:6px;background:var(--acc);color:#fff;font:inherit;cursor:pointer}button.sec{background:transparent;color:var(--acc);border:1px solid var(--acc)}
+.btn{display:inline-block;padding:7px 14px;border-radius:6px;background:var(--acc);color:#fff;text-decoration:none}
 .flash{padding:9px 12px;border-radius:6px;background:var(--card);border:1px solid var(--warn);margin-bottom:14px}.warn{color:var(--warn);font-size:12px}
 pre{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:10px;overflow:auto;max-height:340px;white-space:pre-wrap;word-break:break-word;font-size:12px}
 details summary{cursor:pointer;color:var(--acc)}a{color:var(--acc)}.row{display:flex;gap:8px;align-items:center}.row input{flex:1}
@@ -155,13 +156,37 @@ def _queue_section(queue: list[dict], control: bool, token: str) -> str:
     return f'<h2>대기열 ({len(queue)})</h2><table><tr><th class="num">순서</th><th>종류</th><th>실행</th><th>대기 시작</th><th></th></tr>{rows}</table>'
 
 
+_PREVIEW_STATES = {"running": "실행 중", "starting": "시작 중", "stopped": "중지됨", "failed": "실패", "external": "다른 프로그램이 사용 중", "unsupported": "실행할 결과물 없음"}
+
+
+def _preview_section(preview: dict | None, control: bool, token: str) -> str:
+    """결과물 미리보기(D44). 열려 있으면 새 창으로 여는 바로가기를 보인다."""
+    if preview is None:
+        return ""
+    state = preview.get("state", "")
+    port = esc(preview.get("port"))
+    opened = state in ("running", "external")
+    link = (f'<a class="btn" href="{esc(preview.get("url"))}" target="_blank" rel="noopener noreferrer">결과물 열기 (새 창, 포트 {port}) ↗</a>' if opened
+            else f'<span class="mut">포트 {port} 에서 열려 있지 않습니다.</span>')
+    buttons = ""
+    if control:
+        tok = f'<input type="hidden" name="token" value="{esc(token)}">'
+        if preview.get("canStart"):
+            buttons = f'<form method="post" action="/ui/preview/start" style="display:inline">{tok}<button type="submit">결과물 서버 시작</button></form>'
+        elif state in ("running", "starting"):
+            buttons = f'<form method="post" action="/ui/preview/stop" style="display:inline">{tok}<button type="submit" class="sec">결과물 서버 끝내기</button></form>'
+    note = f'<p class="warn">{esc(preview["message"])}</p>' if preview.get("message") else ""
+    return (f'<h2>결과물 미리보기</h2><div class="panel"><span class="badge {esc(state)}">{esc(_PREVIEW_STATES.get(state, state))}</span> {link} {buttons}{note}'
+            '<p class="mut">작업 폴더의 결과물을 이 PC 의 127.0.0.1 에서만 띄웁니다. 코드가 바뀌었으면 끝내고 다시 시작하세요.</p></div>')
+
+
 def dashboard(runs: list[dict], gates: list[dict], releases: list[dict], *, control: bool, token: str, workdir: str = "", msg: str | None = None,
-              queue: list[dict] | None = None) -> str:
-    busy = any(r.get("running") for r in runs) or bool(queue)
+              queue: list[dict] | None = None, preview: dict | None = None) -> str:
+    busy = any(r.get("running") for r in runs) or bool(queue) or (preview or {}).get("state") == "starting"
     body = (
         _header(control) + "<main>" + _flash(msg) + _stats(runs, releases)
         + (_new_request_form(token, workdir) if control else '<p class="mut">읽기 전용입니다. 웹에서 실행하려면 <code>sglab serve --control</code> 로 시작하세요.</p>')
-        + _gates_section(gates, control, token) + _queue_section(queue or [], control, token) + "<h2>실행</h2>" + _runs_table(runs) + "<h2>릴리즈</h2>" + _releases_table(releases) + "</main>"
+        + _preview_section(preview, control, token) + _gates_section(gates, control, token) + _queue_section(queue or [], control, token) + "<h2>실행</h2>" + _runs_table(runs) + "<h2>릴리즈</h2>" + _releases_table(releases) + "</main>"
     )
     return page("sglab 대시보드", body, refresh=4 if busy else None)
 

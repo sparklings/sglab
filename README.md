@@ -22,7 +22,7 @@ uv run sglab validate <경로> --strict -v       # 경고도 실패로, 정보�
 uv run sglab simulate factory --scenario tests/fixtures/scenarios/factory-revise.yaml   # blueprint 따라가기
 uv run sglab simulate factory --policy loop --max-steps 8   # 시나리오 없이 순환 시험(step-limit 로 멈춤)
 uv run sglab explore factory                    # 모든 경로·순환·막다른 stage 분석
-uv run sglab serve                               # 대시보드 + 읽기 전용 API(http://127.0.0.1:8765/)
+uv run sglab serve                               # 대시보드 + 읽기 전용 API(http://127.0.0.1:3944/, 결과물 미리보기는 4000)
 uv run sglab serve --control                     # + 웹에서 요청 입력·게이트 응답·이어하기(비용 발생, 격리 없음)
 uv run sglab runs                                # 실행 기록 요약(경로·비용·루프·검토 결과)
 uv run sglab explore factory --format json      # simulate 도 같다. 기계가 읽는 출력

@@ -22,6 +22,7 @@ from .executor import AgentExecutor, check_workdir, load_replay
 from .explore import DEFAULT_LIMIT, explore
 from .deliverable import GitError, ensure_repo, head, snapshot
 from .jobs import ControlConfig, JobManager
+from .preview import PreviewManager
 from .server import LOOPBACK, make_server
 from .runs import format_runs, list_runs, plan_prune, prune
 from .runtime import DEFAULT_MAX_STEPS, POLICIES, Scenario, ScenarioError, load_blueprint, simulate
@@ -325,14 +326,21 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         jobs = JobManager(ControlConfig(factory=args.factory.resolve(), workdir=workdir, log_dir=args.log_dir.resolve(), model=args.model,
                                         stage_timeout=args.stage_timeout, max_steps=args.max_steps, max_cost=args.max_cost, retries=args.retries,
                                         max_verify_failures=args.max_verify_failures))
+    if not 1 <= args.preview_port <= 65535 or args.preview_port == args.port:
+        print("--preview-port 는 1~65535 이고 --port 와 달라야 합니다.", file=sys.stderr)
+        return 2
+    preview_dir = jobs.config.workdir if jobs else args.workdir
+    args.log_dir.mkdir(parents=True, exist_ok=True)
+    preview = PreviewManager(preview_dir, args.preview_port, log_path=args.log_dir / "preview.log")
     try:
-        server = make_server(args.log_dir, args.host, args.port, jobs=jobs)
+        server = make_server(args.log_dir, args.host, args.port, jobs=jobs, preview=preview)
     except OSError as err:
         print(f"서버를 열지 못했습니다: {err}", file=sys.stderr)
         return 2
     url = f"http://{args.host}:{server.server_address[1]}/"
     if jobs:
         print(f"대시보드·웹 UI(실행 제어 켜짐): {url}\n  에이전트가 사용자 계정 권한으로 '{jobs.config.workdir}' 에서 실행됩니다(격리 없음, 비용 발생). 한 번에 하나만 실행하고 나머지는 대기열에서 기다립니다.")
+        print(f"  결과물 미리보기: 대시보드의 버튼으로 시작하면 http://127.0.0.1:{args.preview_port}/ 에 열립니다(sglab 이 띄운 서버만 끝냅니다).")
     else:
         print(f"대시보드·읽기 전용 API: {url}  (기록 {args.log_dir.resolve()})")
     print("끝내려면 Ctrl+C")
@@ -401,7 +409,8 @@ def build_parser() -> argparse.ArgumentParser:
     sv = sub.add_parser("serve", help="실행 기록을 읽는 로컬 전용 읽기 API 를 연다(GET 만, 127.0.0.1)")
     sv.add_argument("--log-dir", type=Path, default=Path(".sglab-run"), help="실행 기록 폴더(기본 .sglab-run)")
     sv.add_argument("--host", default="127.0.0.1", help="묶을 주소(루프백만 허용, 기본 127.0.0.1)")
-    sv.add_argument("--port", type=int, default=8765, help="포트(기본 8765)")
+    sv.add_argument("--port", type=int, default=3944, help="대시보드 포트(기본 3944)")
+    sv.add_argument("--preview-port", type=int, default=4000, help="결과물 미리보기 포트(기본 4000, 127.0.0.1 에만 열림)")
     sv.add_argument("--control", action="store_true", help="웹에서 실행 시작·게이트 응답·이어하기를 허용한다(기본은 읽기 전용). 비용이 들고 격리가 없다")
     sv.add_argument("--factory", type=Path, default=Path("factory"), help="--control 때 실행할 팩토리 루트(기본 factory)")
     sv.add_argument("--workdir", type=Path, default=Path("workspace"), help="--control 때 에이전트의 작업 폴더(기본 workspace). 웹에서는 바꿀 수 없다")
