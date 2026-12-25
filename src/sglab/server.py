@@ -238,6 +238,7 @@ def make_server(log_dir: Path, host: str = "127.0.0.1", port: int = 3944, *, job
                 return self._json(413, {"error": f"본문이 너무 큽니다({MAX_BODY}바이트 이하)"})
             origin = self.headers.get("Origin")
             if origin and urlsplit(origin).netloc != self.headers.get("Host", ""):
+                self._drain()
                 return self._json(403, {"error": "다른 출처의 요청입니다"})
             try:
                 raw = self.rfile.read(length).decode("utf-8") if length else ""
