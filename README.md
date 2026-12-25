@@ -59,7 +59,7 @@ uv run sglab explore factory --format json      # simulate 도 같다. 기계가
 | `sglab simulate --scenario <파일>` | 시나리오가 정한 분기·게이트 응답대로 한 경로를 따라가 방문 경로를 출력. 중첩 scope 지원 |
 | `sglab simulate --policy first\|last\|loop` | 시나리오가 없는 분기를 정책이 대신 고름. `loop` 는 순환을 상한까지 돌려 봄 |
 | `sglab explore` | 시나리오 없이 모든 완료 경로, 순환, 막다른 stage, 도달 불가 stage 를 분석 |
-| `sglab run --request "..."` | stage 마다 `claude -p` 를 실행해 blueprint 를 끝까지 진행. 작업 폴더는 `workspace/`. 결정 D26~D30 |
+| `sglab run --request "..."` | stage 마다 `claude -p` 를 실행해 blueprint 를 끝까지 진행. 작업 폴더는 `workspace/`. 멈추면 `--resume latest` 로 이어하기. 결정 D26~D31 |
 
 ## 디렉터리
 

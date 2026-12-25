@@ -13,9 +13,11 @@ stage 사이의 전달은 에이전트가 쓴 `summary` 로만 한다. 호출은
 from __future__ import annotations
 
 import json
+import re
 import sys
 import time
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +41,42 @@ def check_workdir(workdir: Path, factory_root: Path) -> Path:
     return wd
 
 
+@dataclass
+class Replay:
+    """이전 실행의 기록(호출 결과와 게이트 응답)을 순서대로 담는다. 이어하기가 이 결과를 다시 쓴다(D31)."""
+
+    events: list[dict] = field(default_factory=list)  # {"kind": work|decide|gate, "stage", ...}
+    last_seq: int = 0  # 기록 파일의 가장 큰 번호(오류 기록 포함). 새 기록은 이 번호 다음부터 붙는다.
+
+
+def load_replay(log_dir: Path | None) -> Replay:
+    """기록 폴더의 `NN-<stage>-<kind>.json` 을 번호 순으로 읽는다. 오류로 끝난 호출은 다시 실행하도록 건너뛴다."""
+    replay = Replay()
+    if log_dir is None or not Path(log_dir).is_dir():
+        return replay
+    numbered = []
+    for path in Path(log_dir).glob("*.json"):
+        m = re.match(r"(\d+)-", path.name)
+        if m:  # meta.json, run.json 은 번호가 없다
+            numbered.append((int(m.group(1)), path))
+    for n, path in sorted(numbered):
+        replay.last_seq = max(replay.last_seq, n)
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if "error" in data:
+            continue
+        kind = data.get("kind")
+        if kind == "gate":
+            replay.events.append({"kind": "gate", "stage": data["stage"], "gate": data["gate"], "answer": data["answer"]})
+        elif kind in ("work", "decide"):
+            result = AgentResult(
+                text=data.get("text") or "", structured=data.get("structured"), cost_usd=float(data.get("costUsd") or 0.0),
+                duration_ms=int(data.get("durationMs") or 0), turns=int(data.get("turns") or 0),
+                denials=list(data.get("denials") or []), session_id="",
+            )
+            replay.events.append({"kind": kind, "stage": data["stage"], "result": result})
+    return replay
+
+
 class AgentExecutor:
     def __init__(
         self,
@@ -53,6 +91,7 @@ class AgentExecutor:
         progress: Callable[[str], None] | None = None,
         agent: AgentFn = call_agent,
         gate_answers: dict[str, list[str]] | None = None,
+        replay: Replay | None = None,
     ):
         self.config = config
         self.request = request.strip()
@@ -67,6 +106,11 @@ class AgentExecutor:
         self._preset = {k: list(v) for k, v in (gate_answers or {}).items()}
         self.total_cost = 0.0
         self.calls = 0
+        self._events = list(replay.events) if replay else []  # 아직 재생하지 않은 이전 기록
+        self._seq = replay.last_seq if replay else 0  # 기록 파일 번호(호출·게이트 응답마다 1씩)
+        self.replayed = 0
+        self.replayed_cost = 0.0
+        self._was_replay = False
 
     @classmethod
     def from_factory(cls, root: str | Path, **kwargs: Any) -> AgentExecutor:
@@ -82,7 +126,10 @@ class AgentExecutor:
 
     # ---- Executor 프로토콜 ----
     def summary(self) -> dict:
-        return {"totalCostUsd": round(self.total_cost, 6), "agentCalls": self.calls}
+        out = {"totalCostUsd": round(self.total_cost, 6), "agentCalls": self.calls}
+        if self.replayed:  # 이어하기: 누적 값과 이번 실행에서 새로 쓴 비용을 구분한다
+            out |= {"replayedCalls": self.replayed, "newCostUsd": round(self.total_cost - self.replayed_cost, 6)}
+        return out
 
     def run_stage(self, ctx: StageContext) -> StageOutcome:
         gates = as_dict(ctx.stage.get("gates"))
@@ -111,7 +158,8 @@ class AgentExecutor:
             summary=text,
             next=data.get("next") if ask_next else None,
             open_gates=opened,
-            meta={"costUsd": result.cost_usd, "durationMs": result.duration_ms, "turns": result.turns, "denials": result.denials},
+            meta={"costUsd": result.cost_usd, "durationMs": result.duration_ms, "turns": result.turns, "denials": result.denials,
+                  **({"replayed": True} if self._was_replay else {})},
         )
 
     def unused_gate_answers(self) -> dict[str, list[str]]:
@@ -120,9 +168,14 @@ class AgentExecutor:
 
     def gate(self, ctx: StageContext, name: str, gate: dict) -> str:
         self.say(f"\n[게이트 {name}] stage '{ctx.name}': {gate.get('prompt', '')}\n  기대하는 응답: {gate.get('outputs', '')}")
+        event = self._next_event("gate", ctx, name)
+        if event is not None:
+            self.say(f"  (이전 실행의 응답) {event['answer']}")
+            return event["answer"]
         if self._preset.get(name):
             answer = self._preset[name].pop(0)
             self.say(f"  (미리 지정한 응답) {answer}")
+            self._log(ctx, "gate", {"gate": name, "answer": answer, "source": "preset"})
             return answer
         for _ in range(_GATE_RETRIES):
             try:
@@ -130,6 +183,7 @@ class AgentExecutor:
             except EOFError:
                 break
             if answer.strip():
+                self._log(ctx, "gate", {"gate": name, "answer": answer.strip(), "source": "human"})
                 return answer.strip()
         raise ExecutionStop("gate-pending", f"게이트 '{name}'(stage '{ctx.name}')에 응답이 없어 멈췄습니다.")
 
@@ -220,16 +274,25 @@ class AgentExecutor:
     def _call(self, ctx: StageContext, kind: str, prompt: str, system: str, tools: tuple[str, ...], schema: dict,
               permission_mode: str | None = None) -> AgentResult:
         self.calls += 1
-        n = self.calls
+        self._was_replay = False
+        event = self._next_event(kind, ctx)
+        if event is not None:  # 이전 실행에서 끝난 호출: 에이전트를 다시 부르지 않고 기록한 결과를 쓴다
+            result = event["result"]
+            self._was_replay = True
+            self.replayed += 1
+            self.total_cost += result.cost_usd
+            self.replayed_cost += result.cost_usd
+            self.say(f"↺ {ctx.name} ({ctx.worker or '-'}) {kind}  이전 실행 결과 재사용  ${result.cost_usd:.4f}")
+            return result
         self.say(f"▶ {ctx.name} ({ctx.worker or '-'}) {kind} …")
         started = time.monotonic()
         try:
             result = self.agent(self.config, prompt, tools=tools, schema=schema, system_prompt=system, permission_mode=permission_mode)
         except AgentError as err:
-            self._log(n, ctx, kind, {"prompt": prompt, "systemPrompt": system, "tools": list(tools), "error": str(err), "status": err.status})
+            self._log(ctx, kind, {"prompt": prompt, "systemPrompt": system, "tools": list(tools), "error": str(err), "status": err.status})
             raise ExecutionStop(err.status, f"stage '{ctx.name}': {err}") from err
         self.total_cost += result.cost_usd
-        self._log(n, ctx, kind, {
+        self._log(ctx, kind, {
             "prompt": prompt, "systemPrompt": system, "tools": list(tools), "structured": result.structured, "text": result.text,
             "costUsd": result.cost_usd, "durationMs": result.duration_ms, "turns": result.turns, "denials": result.denials,
         })
@@ -237,9 +300,25 @@ class AgentExecutor:
         self.say(f"  ✓ {ctx.name} {kind}  {time.monotonic() - started:.1f}s  ${result.cost_usd:.4f}{denied}")
         return result
 
-    def _log(self, n: int, ctx: StageContext, kind: str, payload: dict) -> None:
+    def _next_event(self, kind: str, ctx: StageContext, gate: str | None = None) -> dict | None:
+        """재생할 이전 기록의 다음 항목. 기록이 끝났으면 None(이후는 실제로 실행). 어긋나면 멈춘다."""
+        if not self._events:
+            return None
+        head = self._events[0]
+        if head["kind"] != kind or head["stage"] != ctx.name or (gate is not None and head.get("gate") != gate):
+            want = f"{kind} '{ctx.name}'" + (f" 게이트 '{gate}'" if gate else "")
+            got = f"{head['kind']} '{head['stage']}'" + (f" 게이트 '{head['gate']}'" if head["kind"] == "gate" else "")
+            raise ExecutionStop(
+                "resume-mismatch",
+                f"기록의 다음 항목은 {got} 인데 지금 경로는 {want} 입니다. 팩토리 정의가 바뀌었거나 기록 파일이 지워졌을 수 있어 이어갈 수 없습니다.",
+            )
+        return self._events.pop(0)
+
+    def _log(self, ctx: StageContext, kind: str, payload: dict) -> None:
         if self.log_dir is None:
             return
+        self._seq += 1
+        n = self._seq
         self.log_dir.mkdir(parents=True, exist_ok=True)
         data = {"stage": ctx.name, "worker": ctx.worker, "kind": kind, **payload}
         (self.log_dir / f"{n:02d}-{ctx.name}-{kind}.json").write_text(

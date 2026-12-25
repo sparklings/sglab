@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -16,7 +17,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .agent import DEFAULT_TIMEOUT_S, AgentConfig
-from .executor import AgentExecutor, check_workdir
+from .executor import AgentExecutor, check_workdir, load_replay
 from .explore import DEFAULT_LIMIT, explore
 from .runtime import DEFAULT_MAX_STEPS, POLICIES, Scenario, ScenarioError, load_blueprint, simulate
 from .validate import validate_factory
@@ -98,9 +99,11 @@ def _agent_command() -> tuple[str, ...]:
     return tuple(str(x) for x in json.loads(raw)) if raw else ("claude",)
 
 
-def _confirm_run(args: argparse.Namespace, config: AgentConfig) -> bool:
+def _confirm_run(args: argparse.Namespace, config: AgentConfig, resume_dir: Path | None = None) -> bool:
+    resume = f"  이어하기:    {resume_dir.resolve()}  (기록된 결과는 다시 실행하지 않는다)\n" if resume_dir else ""
     print(
         "에이전트를 실행합니다(격리 없음, 사용자 계정 권한).\n"
+        f"{resume}"
         f"  팩토리:      {args.root.resolve()}\n"
         f"  작업 폴더:   {config.workdir}  (파일 도구는 이 폴더 밖을 읽거나 쓸 수 없다)\n"
         f"  권한 모드:   {config.permission_mode}  (도구는 worker 역할별로 제한, Bash 는 implement 의 pytest·uv sync 만)\n"
@@ -127,41 +130,103 @@ def _parse_gate_answers(items: list[str]) -> dict[str, list[str]]:
     return answers
 
 
+def _factory_fingerprint(root: Path) -> str:
+    """팩토리 정의 파일 전체의 지문. 이어하기 때 정의가 바뀌었는지 알아채는 데 쓴다(줄바꿈 차이는 무시)."""
+    h = hashlib.sha256()
+    for path in sorted(p for p in Path(root).rglob("*") if p.is_file()):
+        h.update(path.relative_to(root).as_posix().encode("utf-8") + b"\0")
+        h.update(path.read_bytes().replace(b"\r\n", b"\n") + b"\0")
+    return h.hexdigest()[:16]
+
+
+def _find_resume_dir(target: str, log_dir: Path) -> Path:
+    """`--resume` 의 대상 기록 폴더. `latest` 는 기록 폴더(--log-dir) 안에서 meta.json 이 있는 가장 최근 폴더."""
+    if target == "latest":
+        found = sorted(p for p in log_dir.iterdir() if (p / "meta.json").is_file()) if log_dir.is_dir() else []
+        if not found:
+            raise ScenarioError(f"이어할 실행 기록이 없습니다({log_dir.resolve()}). meta.json 이 없는 이전 버전의 기록은 이어할 수 없습니다.")
+        return found[-1]
+    path = Path(target)
+    if not (path / "meta.json").is_file():
+        raise ScenarioError(f"이어할 수 없습니다: {path.resolve()} 에 meta.json 이 없습니다(기록 폴더가 아니거나 이전 버전의 기록).")
+    return path
+
+
 def _cmd_run(args: argparse.Namespace) -> int:
+    resume_dir: Path | None = None
     try:
-        request = args.request if args.request is not None else args.request_file.read_text(encoding="utf-8")
+        meta: dict = {}
+        if args.resume:
+            if args.request is not None or args.request_file is not None:
+                raise ScenarioError("--resume 과 --request/--request-file 은 함께 쓸 수 없습니다. 요청은 기록(meta.json)에서 읽습니다.")
+            resume_dir = _find_resume_dir(args.resume, args.log_dir)
+            meta = json.loads((resume_dir / "meta.json").read_text(encoding="utf-8"))
+            done = resume_dir / "run.json"
+            if done.is_file() and json.loads(done.read_text(encoding="utf-8")).get("status") == "completed":
+                raise ScenarioError(f"이미 완료된 실행입니다: {resume_dir.resolve()}")
+            if Path(meta["root"]).resolve() != args.root.resolve():
+                raise ScenarioError(f"기록은 다른 팩토리({meta['root']})의 것입니다. 같은 팩토리 루트를 지정하세요.")
+            request = meta["request"]
+        elif args.request is None and args.request_file is None:
+            raise ScenarioError("--request, --request-file, --resume 중 하나가 필요합니다.")
+        else:
+            request = args.request if args.request is not None else args.request_file.read_text(encoding="utf-8")
         if not request.strip():
             raise ScenarioError("요청이 비어 있습니다.")
-        if args.max_steps < 1 or args.stage_timeout < 1:
+        # 이어하기에서 생략한 설정은 처음 실행의 값을 쓴다. --max-steps 만은 기본값을 쓴다(상한에 걸려 멈췄을 수 있으므로).
+        stage_timeout = args.stage_timeout if args.stage_timeout is not None else meta.get("stageTimeout", DEFAULT_TIMEOUT_S)
+        permission_mode = args.permission_mode or meta.get("permissionMode") or "acceptEdits"
+        model = args.model or meta.get("model")
+        workdir_arg = args.workdir if args.workdir is not None else Path(meta.get("workdir", "workspace"))
+        if args.max_steps < 1 or stage_timeout < 1:
             raise ScenarioError("--max-steps 와 --stage-timeout 은 1 이상의 정수여야 합니다.")
         gate_answers = _parse_gate_answers(args.gate_answer)
-        workdir = check_workdir(args.workdir, args.root)
+        workdir = check_workdir(workdir_arg, args.root)
         load_blueprint(args.root)  # 검증 오류가 있는 팩토리는 확인을 묻기 전에 거부한다
+        fingerprint = _factory_fingerprint(args.root)
+        if meta.get("factoryHash") and meta["factoryHash"] != fingerprint:
+            print("경고: 팩토리 정의가 중단 이후 바뀌었습니다. 기록된 stage 결과는 이전 정의로 만든 것이며, "
+                  "경로가 어긋나면 resume-mismatch 로 멈춥니다.", file=sys.stderr)
         config = AgentConfig(
-            workdir=workdir, command=_agent_command(), permission_mode=args.permission_mode,
-            timeout_s=args.stage_timeout, model=args.model,
+            workdir=workdir, command=_agent_command(), permission_mode=permission_mode, timeout_s=stage_timeout, model=model,
         )
-        if not _confirm_run(args, config):
+        if not _confirm_run(args, config, resume_dir):
             print("취소했습니다.", file=sys.stderr)
             return 2
-        log_dir = args.log_dir / datetime.now().strftime("%Y%m%d-%H%M%S")
-        executor = AgentExecutor.from_factory(args.root, config=config, request=request, log_dir=log_dir, gate_answers=gate_answers)
+        if resume_dir is not None:
+            log_dir, replay = resume_dir, load_replay(resume_dir)
+        else:
+            log_dir, replay = args.log_dir / datetime.now().strftime("%Y%m%d-%H%M%S"), None
+            log_dir.mkdir(parents=True, exist_ok=True)
+            (log_dir / "meta.json").write_text(json.dumps({
+                "root": str(args.root.resolve()), "request": request.strip(), "workdir": str(workdir),
+                "permissionMode": permission_mode, "model": model, "stageTimeout": stage_timeout,
+                "startedAt": datetime.now().isoformat(timespec="seconds"), "factoryHash": fingerprint,
+            }, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
+        executor = AgentExecutor.from_factory(
+            args.root, config=config, request=request, log_dir=log_dir, gate_answers=gate_answers, replay=replay,
+        )
         trace = simulate(args.root, Scenario(max_steps=args.max_steps), executor)
     except (ScenarioError, FileNotFoundError, OSError) as err:
         print(f"실행하지 못했습니다: {err}", file=sys.stderr)
         return 2
+    except KeyboardInterrupt:
+        # 호출·게이트 응답은 끝날 때마다 기록되므로 지금까지의 결과는 남아 있다.
+        print(f"\n중단했습니다. 이어하려면: sglab run {args.root} --resume {log_dir}", file=sys.stderr)
+        return 130
     payload = {"root": str(args.root.resolve()), "logDir": str(log_dir.resolve()), "request": request.strip(), **trace.to_dict()}
     if gate_answers:
         payload["gateAnswers"] = gate_answers  # 사람이 아니라 미리 지정한 응답이 있었음을 결과에 남긴다
     for name, left in executor.unused_gate_answers().items():
         print(f"경고: 게이트 '{name}' 의 미리 지정한 응답 {len(left)}개를 쓰지 않았습니다(이름 오타?).", file=sys.stderr)
-    log_dir.mkdir(parents=True, exist_ok=True)
     (log_dir / "run.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
     if args.format == "json":
         _print_json(payload)
     else:
         print(trace.format())
         print(f"기록: {log_dir.resolve()}")
+        if trace.status != "completed":
+            print(f"이어하려면: sglab run {args.root} --resume {log_dir}", file=sys.stderr)
     return 0 if trace.status == "completed" else 1
 
 
@@ -188,18 +253,20 @@ def build_parser() -> argparse.ArgumentParser:
     e.set_defaults(func=_cmd_explore)
     r = sub.add_parser("run", help="blueprint 를 따라가며 각 stage 를 실제 에이전트(Claude Code CLI)로 실행한다")
     r.add_argument("root", type=Path, help="factory.yaml 이 있는 디렉터리")
-    src = r.add_mutually_exclusive_group(required=True)
+    src = r.add_mutually_exclusive_group()
     src.add_argument("--request", help="처리할 요청 문장")
     src.add_argument("--request-file", type=Path, help="요청이 적힌 텍스트 파일(UTF-8)")
-    r.add_argument("--workdir", type=Path, default=Path("workspace"), help="에이전트의 작업 폴더(기본 workspace). 팩토리 정의와 겹치면 거부")
-    r.add_argument("--stage-timeout", type=int, default=DEFAULT_TIMEOUT_S, help=f"stage 한 번의 제한 시간(초, 기본 {DEFAULT_TIMEOUT_S})")
-    r.add_argument("--permission-mode", choices=["acceptEdits", "plan"], default="acceptEdits", help="plan 은 읽기 전용으로만 돌려 본다")
-    r.add_argument("--model", help="에이전트 모델(기본은 CLI 기본값)")
+    r.add_argument("--workdir", type=Path, help="에이전트의 작업 폴더(기본 workspace, 이어하기는 처음 값). 팩토리 정의와 겹치면 거부")
+    r.add_argument("--stage-timeout", type=int, help=f"stage 한 번의 제한 시간(초, 기본 {DEFAULT_TIMEOUT_S}, 이어하기는 처음 값)")
+    r.add_argument("--permission-mode", choices=["acceptEdits", "plan"], help="기본 acceptEdits(이어하기는 처음 값). plan 은 읽기 전용으로만 돌려 본다")
+    r.add_argument("--model", help="에이전트 모델(기본은 CLI 기본값, 이어하기는 처음 값)")
     r.add_argument("--max-steps", type=int, default=DEFAULT_MAX_STEPS, help=f"전체 방문 상한(기본 {DEFAULT_MAX_STEPS})")
     r.add_argument("--log-dir", type=Path, default=Path(".sglab-run"), help="실행 기록 폴더(기본 .sglab-run, git 제외)")
     r.add_argument("--format", choices=["text", "json"], default="text", help="출력 형식")
     r.add_argument("--gate-answer", action="append", default=[], metavar="게이트=응답",
                    help="게이트 응답을 미리 지정한다(반복 가능, 같은 게이트는 방문 순서대로 소비, 없으면 사람에게 묻는다)")
+    r.add_argument("--resume", metavar="기록폴더|latest",
+                   help="중단된 실행을 이어한다. 기록된 결과는 다시 실행하지 않는다(요청·작업 폴더·모델은 처음 값, --max-steps 는 새로 지정)")
     r.add_argument("--yes", action="store_true", help="실행 전 확인 질문을 건너뛴다")
     r.set_defaults(func=_cmd_run)
     return parser

@@ -133,6 +133,8 @@ class Trace:
         tail = f"상태: {self.status}" + (f" — {self.message}" if self.message else "")
         if self.meta:
             tail += f"\n에이전트 호출 {self.meta.get('agentCalls', 0)}회, 총 비용 ${self.meta.get('totalCostUsd', 0):.4f}"
+            if self.meta.get("replayedCalls"):
+                tail += f" (이어하기: 이전 결과 {self.meta['replayedCalls']}회 재사용, 이번 실행 비용 ${self.meta.get('newCostUsd', 0):.4f})"
         return "\n".join([*lines, tail])
 
 

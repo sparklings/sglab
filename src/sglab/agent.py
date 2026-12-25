@@ -121,6 +121,9 @@ def call_agent(
         _kill_tree(proc)
         proc.communicate()
         raise AgentError("agent-timeout", f"stage 타임아웃({cfg.timeout_s}초)을 넘겨 에이전트를 종료했습니다.") from err
+    except KeyboardInterrupt:  # Ctrl+C: 자식 프로세스 트리를 남기지 않는다
+        _kill_tree(proc)
+        raise
     out = out_b.decode("utf-8", errors="replace")
     err_text = err_b.decode("utf-8", errors="replace")
     if proc.returncode != 0:

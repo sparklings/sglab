@@ -5,6 +5,7 @@
 ## [Unreleased]
 
 ### Added
+- `run --resume <기록폴더|latest>`: 멈춘 실행(`gate-pending`, 타임아웃, 오류, `step-limit`, Ctrl+C)을 같은 기록 폴더에서 이어한다. 처음부터 다시 걸으면서 기록된 호출·게이트 응답을 재생하고 기록이 끝나는 곳부터 실행한다. 게이트 응답도 기록하고 `meta.json`(요청, 작업 폴더 등, 팩토리 지문)을 남긴다. 종료 상태 `resume-mismatch`, Ctrl+C 는 종료 코드 130. 결정 D31.
 - `run --gate-answer 게이트=응답`: 게이트 응답을 미리 지정한다(반복 가능, 방문 순서대로 소비, 소진되면 사람에게 묻는다, 쓰이지 않으면 경고, 결과 JSON 에 `gateAnswers`). 비대화형 실행에서 stdin 파이프 대신 쓴다. 결정 D28.
 - 에이전트 실행: `sglab run <팩토리> --request "..."`. stage 마다 `claude -p` 를 실행해 blueprint 를 끝까지 진행한다. 분기는 에이전트가 고르고 게이트는 사람이 응답하며(`gate-pending`), 호출별 기록을 `.sglab-run/` 에 남긴다. 안전 장치는 `--restricted`, 역할별 도구, Bash 허용 목록, 작업 폴더 겹침 검사, stage 타임아웃이다. 결정 D26~D30.
 - `runtime.simulate` 가 선택적 `Executor` 를 받는다. 종료 상태 `agent-error`, `agent-timeout`, `agent-not-found`, `gate-pending` 추가. 에이전트 실행에서만 JSON 에 `run` 이 나타난다(기존 출력은 그대로).

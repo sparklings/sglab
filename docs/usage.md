@@ -109,11 +109,11 @@ start 에서 도달할 수 없는 stage: 없음
 ```
 uv run sglab run <팩토리 루트> (--request "<요청>" | --request-file <파일>) [--workdir workspace] [--stage-timeout 900]
                  [--permission-mode acceptEdits|plan] [--model <모델>] [--max-steps 50] [--log-dir .sglab-run]
-                 [--gate-answer 게이트=응답 ...] [--format text|json] [--yes]
+                 [--gate-answer 게이트=응답 ...] [--resume 기록폴더|latest] [--format text|json] [--yes]
 ```
 
 요청 하나를 blueprint 끝까지 **실제 에이전트(Claude Code CLI)** 로 실행한다. **비용이 들고, 격리가 없어 사용자 계정 권한으로 돈다.**
-규칙은 [decisions.md](decisions.md) 의 D26~D30 이다.
+규칙은 [decisions.md](decisions.md) 의 D26~D31 이다.
 
 | 인자·옵션 | 뜻 |
 |---|---|
@@ -125,6 +125,7 @@ uv run sglab run <팩토리 루트> (--request "<요청>" | --request-file <파�
 | `--max-steps` | 전체 방문 상한(기본 50). `spec → spec` 개정 루프를 끊는 유일한 장치다 |
 | `--log-dir` | 실행 기록 폴더(기본 `.sglab-run`, git 제외). 실행마다 `YYYYMMDD-HHMMSS/` 를 만든다 |
 | `--gate-answer` | 게이트 응답을 미리 지정(`schema_signoff=approved`). 반복 가능, 같은 게이트는 방문 순서대로 소비, 없거나 소진되면 사람에게 묻는다. 비대화형 실행에 쓴다. JSON 결과의 `gateAnswers` 에 남는다 |
+| `--resume` | 멈춘 실행을 이어한다(`기록폴더` 경로 또는 `latest`). 아래 "이어하기" 참고 |
 | `--yes` | 실행 전 확인을 건너뛴다. 비대화형(파이프 등)에서는 필수 |
 
 동작:
@@ -133,8 +134,20 @@ uv run sglab run <팩토리 루트> (--request "<요청>" | --request-file <파�
 - stage 마다 `claude -p` 를 한 번 실행한다. worker 역할별로 도구가 다르다(implement: 편집 + `uv run pytest*`·`uv sync*`, spec: 편집, 그 외 읽기 전용).
 - 분기는 에이전트가 고른다. 게이트는 터미널에서 `응답>` 으로 묻고, 입력이 없으면 `gate-pending` 으로 멈춘다.
 - 진행 상황과 호출별 비용은 stderr, 결과 경로와 총 비용은 stdout 에 나온다. 호출별 프롬프트·응답·거부된 도구 호출은 기록 폴더의 `NN-<stage>-<work|decide>.json`, 전체 결과는 `run.json` 이다.
-- 종료 상태: `completed` 외에 `agent-error`, `agent-timeout`, `agent-not-found`, `gate-pending`, `invalid-choice`, `max-steps` 등. 종료 코드는 `completed` 만 0, 그 밖의 종료는 1, 입력 오류는 2.
+- 종료 상태: `completed` 외에 `agent-error`, `agent-timeout`, `agent-not-found`, `gate-pending`, `invalid-choice`, `max-steps` 등. 종료 코드는 `completed` 만 0, 그 밖의 종료는 1, 입력 오류는 2, Ctrl+C 로 끊으면 130.
 - JSON 출력은 `simulate` 와 같은 모양에 `root`, `logDir`, `request`, `run`(`totalCostUsd`, `agentCalls`)이 더해지고 각 step 에 `run`(요약·비용·소요·턴·거부된 호출)이 붙는다.
+
+이어하기(`--resume`, [D31](decisions.md#d31-이어하기)):
+
+```
+uv run sglab run factory --resume latest --gate-answer schema_signoff=approved --max-steps 20
+```
+
+- `gate-pending`, 타임아웃, 오류, `max-steps`, Ctrl+C 로 멈춘 실행을 같은 기록 폴더에서 이어한다. 처음부터 다시 걸으면서 기록된 결과는 다시 실행하지 않고(`↺` 로 표시), 기록이 끝나는 곳부터 실제로 실행한다. 오류로 끝난 호출은 다시 실행한다.
+- 요청·작업 폴더·모델·권한 모드·타임아웃은 처음 값을 쓴다(`--request` 와는 함께 못 쓴다). `--max-steps` 는 처음 값을 쓰지 않으므로 상한에 걸려 멈췄다면 더 큰 값을 준다(재생된 방문도 센다).
+- 멈춘 게이트를 `--gate-answer` 로 바로 답할 수 있다. 이전 실행에서 이미 답한 게이트는 다시 묻지 않는다.
+- 이미 완료된 실행, 다른 팩토리 루트, `meta.json` 이 없는 이전 버전의 기록은 거부한다(종료 코드 2). 팩토리 정의가 바뀌었으면 경고하고, 기록과 경로가 어긋나면 `resume-mismatch` 로 멈춘다.
+- 결과의 `run` 에는 누적 비용(`totalCostUsd`)과 함께 `replayedCalls`, `newCostUsd`(이번에 새로 쓴 비용)가 붙는다.
 
 알아 둘 것: 먼저 `--max-steps 1 --model claude-haiku-5-5` 로 작게 시험해 본다. 작업 폴더 안의 파일은 에이전트가 지울 수도 있다(`acceptEdits`).
 
