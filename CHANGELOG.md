@@ -12,6 +12,7 @@
 - 테스트: 가짜 claude(`tests/fixtures/fake_claude.py`)로 `agent.py`·`executor.py`·`run` CLI 를 시험한다(실제 호출 없음).
 
 ### Changed
+- 운영 팩토리 `factory/factory.yaml` 의 review 전이 조건 문구를 `stages/review.md` 의 필수/권장 기준에 맞췄다(필수 수정 항목이 있으면 implement, 없으면 handoff). A/B 반복 실행에서 왕복 2/3 → 0/3, 평균 비용 $0.067 → $0.047(표본 3, 유의하지 않음). 결정 D32.
 - 리뷰어(`review` 역할)가 `uv run pytest*` 만 직접 실행할 수 있다. 편집 도구는 없고, 편집 도구 없이 Bash 만 쓰는 역할은 권한 모드 `dontAsk` 로 실행한다(허용 목록 밖 명령 전부 거부). 운영 팩토리의 `stages/review.md` 에 pytest 직접 실행 절차와 수정 요청의 필수/권장 기준을 추가했다. 결정 D32.
 - `run`: Bash 가 가능한 역할(implement)의 시스템 프롬프트에 허용 명령(`uv run pytest`, `uv sync`, 한 줄 단일 명령)을 알린다. 첫 전체 실행에서 implement 가 허용 목록을 몰라 복합 명령만 시도하다 거부당하고 pytest 를 실행하지 못했다.
 - 프로젝트 폴더를 `C:\Cloud Files\OneDrive\sglab` 에서 `C:\Cloud Files\sglab` 로 옮겼다(OneDrive 밖). `.venv` 는 새 위치에서 다시 만들었고 `uv` 는 `link-mode = "copy"` 로 설정했다.
