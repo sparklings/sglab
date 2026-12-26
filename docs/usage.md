@@ -230,6 +230,10 @@ uv run sglab serve --control [--factory factory] [--workdir workspace]   # + 웹
 
 **결과물(프로젝트, [D69](decisions.md)):** `--workdir workspace` 아래의 `workspace/<이름>/` 이 결과물 하나다. 대시보드 "결과물" 패널에서 이름을 정해 만들고 고르면, 요청·미리보기·릴리즈 취소가 그 결과물을 따른다. 결과물 서버가 켜져 있으면 전환할 수 없다. 작업 폴더 자체가 결과물이면(옛 방식) 결과물 하나로 동작한다.
 
+**변경 보기([D70](decisions.md)):** 실행 상세와 릴리즈 게이트에 "변경 내용 — N개 파일" 과 "변경 보기 →" 가 뜬다. 게이트 대기 중이면 기준 커밋과 작업 폴더(커밋 전)를, 끝난 실행이면 기준 커밋과 결과 커밋을 비교한다(`/runs/<id>/changes`, `GET /api/runs/<id>/changes`). 큰 diff 는 잘라 보이고 그렇다고 밝힌다.
+
+**확인 시나리오([D71](decisions.md)):** spec stage 가 `SPEC.md` 에 ```` ```sglab-checks ```` JSON 블록으로 요구를 시험하는 시나리오를 쓴다. verify 가 서버 점검의 임시 서버에서 돌려 "확인 시나리오" 로 보고하고 실패는 verify 실패다. 스펙 게이트에서 해석 목록과 함께 읽고 고친다. 형식은 `src/sglab/scenarios.py` 머리말과 `factory/stages/spec.md` 의 예시를 본다.
+
 **릴리즈 취소·미리보기 종류:** 릴리즈 표에서 최신 릴리즈만 "취소" 할 수 있다(확인 체크 필요, 실행 중에는 거절, [D64](decisions.md)). CLI 결과물은 서버 대신 인자·표준입력을 넣어 한 번 실행해 보는 미리보기를 쓴다([D63](decisions.md)). 릴리즈 게이트에서는 `approved patch|minor` 로 버전 증가 폭을 고른다([D60](decisions.md)).
 
 ### 읽기 전용 API
