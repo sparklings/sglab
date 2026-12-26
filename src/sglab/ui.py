@@ -1,6 +1,7 @@
 """대시보드와 웹 UI 의 HTML. docs/decisions.md D39, D40.
 
-JavaScript 를 쓰지 않는다(서버 렌더링 + `<form>` + 메타 새로고침). 화면에 나오는 모든 값은 에이전트·사용자가 쓴 글일 수 있으므로
+화면은 서버 렌더링 + `<form>` + 메타 새로고침이고, JavaScript 는 키보드 단축키용 작은 파일(`KEYS_JS`, `/static/keys.js`) 하나뿐이다(D55).
+인라인 스크립트는 쓰지 않는다. 화면에 나오는 모든 값은 에이전트·사용자가 쓴 글일 수 있으므로
 `esc` 로 이스케이프한다. 응답은 CSP(`default-src 'none'`)로도 막는다(server.py).
 """
 
@@ -64,6 +65,142 @@ details summary{cursor:pointer;color:var(--acc)}a{color:var(--acc)}.row{display:
 """
 
 
+SCRIPT_TAG = '<script src="/static/keys.js" defer></script>'
+FOCUS_STYLE = """
+:focus-visible{outline:3px solid var(--acc);outline-offset:2px;border-radius:4px}
+.kbd{display:inline-block;min-width:18px;padding:0 5px;border:1px solid var(--line);border-bottom-width:2px;border-radius:4px;background:var(--bg);font:12px ui-monospace,Consolas,monospace;text-align:center}
+.hint{color:var(--mut);font-size:12px}
+.keyhelp{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;z-index:10}
+.keyhelp>div{background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:10px;padding:18px 22px;max-width:460px;width:90%}
+.keyhelp h2{margin:0 0 10px}.keyhelp dl{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;margin:0}.keyhelp dd{margin:0}
+.stepcard.kfocus,.gate.kfocus{box-shadow:0 0 0 2px var(--acc)}
+"""
+
+# 키보드 단축키. 서버에 아무것도 보내지 않고(네트워크·eval·innerHTML 없음) 화면의 링크·버튼을 누르거나 포커스만 옮긴다.
+KEYS_JS = r"""(function () {
+  'use strict';
+  var HELP = [
+    ['?', '이 도움말 열기/닫기'], ['h', '처음 화면'], ['s', '설정'], ['/', '새 요청 입력칸으로'],
+    ['n', '다음 응답 대기 게이트로'], ['a', '게이트 승인(확인창)'], ['r', '수정 요청·거부 사유 입력칸으로'],
+    ['j / k', '다음 / 이전 단계로'], ['o', '단계 펼치기/접기'], ['Ctrl+Enter', '입력칸에서 폼 보내기'], ['Esc', '입력칸 벗어나기·닫기']
+  ];
+  function typing(el) {
+    return el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' || el.tagName === 'SELECT' || el.isContentEditable);
+  }
+  function all(sel) { return Array.prototype.slice.call(document.querySelectorAll(sel)); }
+  function go(path) { window.location.href = path; }
+  function gateOf(el) { return el && el.closest ? el.closest('.gate') : null; }
+  function currentGate() {
+    var g = gateOf(document.activeElement);
+    if (g) { return g; }
+    var gs = all('.gate');
+    return gs.length === 1 ? gs[0] : null;
+  }
+  function mark(el) {
+    all('.kfocus').forEach(function (x) { x.classList.remove('kfocus'); });
+    if (el) { el.classList.add('kfocus'); }
+  }
+  var gateIdx = -1;
+  function nextGate() {
+    var gs = all('.gate');
+    if (!gs.length) { return; }
+    gateIdx = (gateIdx + 1) % gs.length;
+    var g = gs[gateIdx];
+    var b = g.querySelector('[data-key="approve"]');
+    mark(g);
+    g.scrollIntoView({block: 'center'});
+    if (b) { b.focus(); }
+  }
+  function approve() {
+    var g = currentGate();
+    if (!g) { nextGate(); return; }
+    var b = g.querySelector('[data-key="approve"]');
+    if (!b) { return; }
+    var name = (g.querySelector('b') || {}).textContent || '이 게이트';
+    if (window.confirm(name + ' 를 승인할까요?')) { b.click(); }
+  }
+  function feedback() {
+    var g = currentGate();
+    var t = g ? g.querySelector('[data-key="feedback"]') : document.querySelector('[data-key="feedback"]');
+    if (t) { t.focus(); }
+  }
+  var stepIdx = -1;
+  function moveStep(d) {
+    var cs = all('.stepcard');
+    if (!cs.length) { return; }
+    var cur = cs.indexOf(document.activeElement && document.activeElement.closest('.stepcard'));
+    stepIdx = cur >= 0 ? cur : stepIdx;
+    stepIdx = Math.max(0, Math.min(cs.length - 1, stepIdx + d));
+    var c = cs[stepIdx];
+    mark(c);
+    var sm = c.querySelector('summary');
+    if (sm) { sm.focus(); }
+    c.scrollIntoView({block: 'nearest'});
+  }
+  function toggle() {
+    var c = document.activeElement && document.activeElement.closest ? document.activeElement.closest('details') : null;
+    if (c) { c.open = !c.open; }
+  }
+  function el(tag, text, cls) {
+    var e = document.createElement(tag);
+    if (text) { e.textContent = text; }
+    if (cls) { e.className = cls; }
+    return e;
+  }
+  var helpBox = null;
+  function toggleHelp() {
+    if (helpBox) { helpBox.remove(); helpBox = null; return; }
+    helpBox = el('div', '', 'keyhelp');
+    helpBox.setAttribute('role', 'dialog');
+    helpBox.setAttribute('aria-label', '키보드 단축키');
+    var box = el('div');
+    box.appendChild(el('h2', '키보드 단축키'));
+    var dl = el('dl');
+    HELP.forEach(function (row) {
+      var dt = el('dt'); dt.appendChild(el('span', row[0], 'kbd'));
+      dl.appendChild(dt); dl.appendChild(el('dd', row[1]));
+    });
+    box.appendChild(dl);
+    var close = el('button', '닫기 (Esc)'); close.type = 'button'; close.addEventListener('click', toggleHelp);
+    box.appendChild(el('p', '')); box.appendChild(close);
+    helpBox.appendChild(box);
+    helpBox.addEventListener('click', function (e) { if (e.target === helpBox) { toggleHelp(); } });
+    document.body.appendChild(helpBox);
+    close.focus();
+  }
+  document.addEventListener('keydown', function (e) {
+    var t = e.target;
+    if (e.key === 'Escape') {
+      if (helpBox) { toggleHelp(); } else if (typing(t)) { t.blur(); }
+      return;
+    }
+    if (typing(t)) {
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && t.form) {
+        e.preventDefault();
+        if (t.form.reportValidity()) { if (t.form.requestSubmit) { t.form.requestSubmit(); } else { t.form.submit(); } }
+      }
+      return;
+    }
+    if (e.ctrlKey || e.metaKey || e.altKey) { return; }
+    var k = e.key, used = true;
+    if (k === '?') { toggleHelp(); }
+    else if (helpBox) { used = false; }
+    else if (k === 'h') { go('/'); }
+    else if (k === 's') { go('/settings'); }
+    else if (k === '/') { var r = document.querySelector('[data-key="request"]'); if (r) { r.focus(); } else { used = false; } }
+    else if (k === 'n') { nextGate(); }
+    else if (k === 'a') { approve(); }
+    else if (k === 'r') { feedback(); }
+    else if (k === 'j') { moveStep(1); }
+    else if (k === 'k') { moveStep(-1); }
+    else if (k === 'o') { toggle(); }
+    else { used = false; }
+    if (used) { e.preventDefault(); }
+  });
+})();
+"""
+
+
 def esc(value: object) -> str:
     return html.escape("" if value is None else str(value), quote=True)
 
@@ -84,14 +221,14 @@ def page(title: str, body: str, *, refresh: int | None = None) -> str:
     meta = f'<meta http-equiv="refresh" content="{int(refresh)}">' if refresh else ""
     return (
         f'<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
-        f"{meta}<title>{esc(title)}</title><style>{STYLE}</style></head><body>{body}</body></html>"
+        f"{meta}<title>{esc(title)}</title><style>{STYLE}{FOCUS_STYLE}</style>{SCRIPT_TAG}</head><body>{body}</body></html>"
     )
 
 
 def _header(control: bool) -> str:
     mode = "실행 제어 켜짐" if control else "읽기 전용"
     return (f'<header><h1><a href="/">sglab 팩토리</a></h1><span class="mut">로컬 전용 · {esc(mode)}</span>'
-            '<span style="flex:1"></span><a href="/settings">설정</a><a href="/api/runs">API</a></header>')
+            '<span style="flex:1"></span><span class="hint"><span class="kbd">?</span> 단축키</span><a href="/settings">설정</a><a href="/api/runs">API</a></header>')
 
 
 def _flash(msg: str | None) -> str:
@@ -115,7 +252,7 @@ def _new_request_form(token: str, workdir: str) -> str:
     return (
         '<h2>새 요청</h2><div class="panel"><form method="post" action="/ui/run">'
         f'<input type="hidden" name="token" value="{esc(token)}">'
-        '<textarea name="request" rows="3" maxlength="4000" required placeholder="예: 메모 목록 화면 맨 위에 전체 메모 개수를 표시해줘"></textarea>'
+        '<textarea name="request" data-key="request" rows="3" maxlength="4000" required placeholder="예: 메모 목록 화면 맨 위에 전체 메모 개수를 표시해줘"></textarea>'
         '<p class="warn">에이전트가 <b>사용자 계정 권한</b>으로 작업 폴더에서 실행되며 비용이 듭니다(격리 없음). '
         f"작업 폴더: {esc(workdir)}</p>"
         '<button type="submit">실행 시작</button></form></div>'
@@ -134,9 +271,9 @@ def _gate_form(token: str, run_id: str, gate: dict, plan: dict | None = None) ->
         + (f', 대기 시작 {esc(gate["waitingSince"])}' if gate.get("waitingSince") else "") + ')</span>'
         f'<div class="md">{render_md(gate.get("prompt"))}</div><p class="mut">기대하는 응답: {esc(gate.get("outputs"))}</p>'
         f'<form method="post" action="{action}" style="display:inline">{tok}<input type="hidden" name="answer" value="approved">'
-        '<button type="submit">✓ 승인</button></form>'
+        '<button type="submit" data-key="approve" title="단축키 a">✓ 승인</button></form>'
         f'<form method="post" action="{action}" class="feedback">{tok}{prefix}'
-        f'<textarea name="answer" rows="3" maxlength="2000" required placeholder="{"고칠 점을 적어 보내면 이 단계를 다시 합니다" if revise else "거부 사유를 적으세요"}"></textarea>'
+        f'<textarea name="answer" data-key="feedback" rows="3" maxlength="2000" required placeholder="{"고칠 점을 적어 보내면 이 단계를 다시 합니다" if revise else "거부 사유를 적으세요"}"></textarea>'
         f'<button type="submit" class="sec">{"수정 요청 보내기" if revise else "거부하기"}</button></form>'
     )
     if plan:

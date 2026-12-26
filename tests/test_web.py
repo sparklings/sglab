@@ -80,7 +80,8 @@ class TestDashboard:
     def test_security_headers(self, web):
         _, headers, _ = web.request("GET", "/")
         csp = headers["Content-Security-Policy"]
-        assert "default-src 'none'" in csp and "script-src" not in csp.replace("default-src", "")
+        assert "default-src 'none'" in csp and "script-src 'self'" in csp  # 인라인 스크립트는 막고 같은 출처 파일만 허용(D55)
+        assert "'unsafe-inline'" not in csp.split("script-src")[1].split(";")[0]
         assert headers["X-Frame-Options"] == "DENY" and headers["X-Content-Type-Options"] == "nosniff"
 
     def test_read_only_mode_hides_forms(self, ro, tmp_path):
@@ -254,3 +255,33 @@ class TestGateAge:
         assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d", gate["waitingSince"])
         _, _, html = web.request("GET", "/")
         assert "대기 시작" in html and gate["waitingSince"][:10] in html
+
+
+class TestKeyboard:
+    """E5 / D55: 키보드 단축키와 포커스. 작은 JS 는 별도 파일로만 제공한다."""
+
+    def test_script_is_served_and_linked(self, web):
+        code, headers, js = web.request("GET", "/static/keys.js")
+        assert code == 200 and headers["Content-Type"].startswith("application/javascript")
+        _, _, home = web.request("GET", "/")
+        assert '<script src="/static/keys.js" defer></script>' in home
+        assert "<script>" not in home  # 인라인 스크립트 없음
+
+    def test_script_has_no_network_or_eval(self, web):
+        _, _, js = web.request("GET", "/static/keys.js")
+        for bad in ("fetch(", "XMLHttpRequest", "eval(", "innerHTML", "document.write"):
+            assert bad not in js
+
+    def test_unknown_static_is_404(self, web):
+        assert web.request("GET", "/static/other.js")[0] == 404
+
+    def test_gate_markup_has_key_hooks(self, web, tmp_path):
+        seed(tmp_path)
+        _, _, html = web.request("GET", "/runs/20261225-100000")
+        assert 'data-key="approve"' in html and 'data-key="feedback"' in html
+        _, _, home = web.request("GET", "/")
+        assert 'data-key="request"' in home
+
+    def test_focus_visible_style_and_help_hint(self, web):
+        _, _, home = web.request("GET", "/")
+        assert ":focus-visible" in home and "?" in home and "단축키" in home

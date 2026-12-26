@@ -93,7 +93,7 @@ OFS(Open Factory Spec) v0.2.0 을 직접 구현하며 배우는 학습 프로젝
 - [x] **E2 백엔드 추상화(③, 2026-12-26, D51):** `agent.py` 를 백엔드 인터페이스로 분리. 기록 형식은 E1 의 공통 형식으로 정규화
 - [x] **E3 환경설정(③·④, 2026-12-26, D52):** 설정 파일+화면(백엔드, base URL, 모델, 키는 환경 변수 **이름**만), 설치된 코딩 에이전트 자동 감지(`claude`·`opencode`), 연결 시험, FreeLLMAPI `/v1/models`·`/v1/usage` 표시(잔여 불가 시 "미제공" 명시)
 - [x] **E4 백엔드 구현(2026-12-26, D53 — claude·claude+프록시·opencode 완료. gemini 는 하지 않기로 함(D54), 원격 opencode 는 안 함):** (a) claude-cli(현행) (b) claude-cli + 호환 프록시(환경 변수만 바꿈, 가장 쌈) (c) opencode(`run --format json`, 원격 `--server` 선택) (d) 필요 시 gemini. 각 CLI 의 권한·작업 폴더 제한을 D29 수준으로 맞춘 뒤에만 허용
-- [ ] **E5 UI 키보드·마우스(②):** 단축키(승인·수정 요청·다음 게이트·단계 이동), 포커스 순서·`:focus-visible`, 폼 Enter/Ctrl+Enter 제출, 단축키 안내 도움말. 작은 JS 허용 여부 결정 필요(없이 `accesskey`·링크 중심도 가능하나 한계)
+- [x] **E5 UI 키보드·마우스(2026-12-26, D55):** 작은 JS 한 파일(`/static/keys.js`, CSP `script-src 'self'`)로 단축키(`?` 도움말, `a` 승인, `r` 수정 요청, `n` 다음 게이트, `j`/`k` 단계, `/` 새 요청, `h`·`s` 이동), `Ctrl+Enter` 제출, `:focus-visible`, 머리말 안내. 브라우저로 확인함
 - [x] **E6 실측(2026-12-26, [docs/e6-measurements.md](docs/e6-measurements.md)):** claude / 프록시 / opencode 모두 verify 통과·완료. claude ≈ $1.11(정가 추정), 무료 둘은 $0 이나 opencode 가 느림(implement 600초 제한 1회). release 상대 경로 결함을 찾아 고쳤다
 
 ### N1. 결과물 실행 — ③·⑤ (완료, D43·D44)

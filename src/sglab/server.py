@@ -40,7 +40,7 @@ from .backends import BACKENDS
 
 MAX_BODY = 65536
 PLAN_MAX_BODY = 1_048_576  # 계획 문서(SPEC.md)를 폼으로 보내면 한글이 퍼센트 인코딩돼 커진다(D48)
-CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+CSP = "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
 
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 _ID = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -234,6 +234,8 @@ def make_server(log_dir: Path, host: str = "127.0.0.1", port: int = 3944, *, job
             msg = msg[:300] if msg else None
             segs = [unquote(s) for s in parts.path.strip("/").split("/")]
             workdir = str(jobs.config.workdir) if jobs else ""
+            if parts.path == "/static/keys.js":
+                return self._send(200, ui.KEYS_JS.encode("utf-8"), "application/javascript; charset=utf-8")
             if parts.path == "/":
                 runs = _listing(log_dir, jobs)
                 return self._html(200, ui.dashboard(runs, _gates(log_dir, jobs), _releases(log_dir), queue=jobs.queue_info() if jobs else [], control=control, token=secret if control else "",

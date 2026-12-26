@@ -210,6 +210,8 @@ uv run sglab serve --control [--factory factory] [--workdir workspace]   # + 웹
 ```
 
 브라우저에서 `http://127.0.0.1:3944/` 를 연다([D39](decisions.md#d39-대시보드)). `--control` 이면 새 요청 입력, 게이트 응답, 이어하기 버튼이 생긴다([D40](decisions.md#d40-웹-ui와-실행-제어)).
+
+**키보드:** 화면 어디서나 `?` 로 단축키 도움말을 연다(`a` 승인, `r` 수정 요청, `n` 다음 게이트, `j`/`k` 단계 이동, `/` 새 요청, 입력칸에서 `Ctrl+Enter` 제출). JS 는 `/static/keys.js` 한 파일이며 서버로 아무것도 보내지 않는다([D55](decisions.md#d55-키보드-단축키와-작은-js)).
 **에이전트가 사용자 계정 권한으로 작업 폴더에서 실행되고 비용이 든다**(격리 없음). 작업 폴더·팩토리·모델·타임아웃은 시작 인자로만 정하고 웹에서는 바꿀 수 없으며, 권한 모드는 항상 `acceptEdits` 이다. 한 번에 하나만 실행하고 나머지는 대기열에서 기다린다([D42](decisions.md#d42-웹-요청-대기열), 서버를 다시 켜도 유지, 대시보드에서 취소). `serve --control` 의 `--max-cost`·`--retries`·`--max-verify-failures` 는 서버가 띄우는 모든 실행에 걸린다.
 
 `--control` 없이는 읽기 전용이라 POST 는 403 이다. JSON 으로 제어하려면 `POST /api/runs {"request": "..."}`, `/api/runs/<id>/gate {"answer": "approved"}`, `/api/runs/<id>/resume` 에 `X-Sglab-Token` 헤더가 필요하다(토큰은 대시보드의 폼에만 나온다).
