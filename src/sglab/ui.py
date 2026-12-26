@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import html
 
+from .md import render as render_md
+
 STYLE = """
 :root{color-scheme:light dark;--bg:#f6f7f9;--fg:#1c2330;--mut:#667085;--card:#fff;--line:#e3e6eb;--acc:#2f5fd0;--ok:#1a7f4b;--bad:#b42318;--warn:#b54708}
 @media(prefers-color-scheme:dark){:root{--bg:#10141b;--fg:#e6e9ef;--mut:#98a2b3;--card:#181e28;--line:#2a3342;--acc:#7da2ff;--ok:#4cc38a;--bad:#ff8a7a;--warn:#f0a35e}}
@@ -41,6 +43,18 @@ button{padding:7px 14px;border:0;border-radius:6px;background:var(--acc);color:#
 .action.running .lbl{color:var(--acc)}.action.done .lbl{color:var(--ok)}
 .action.failed,.action.stopped{border-color:var(--bad)}.action.failed .lbl,.action.stopped .lbl{color:var(--bad)}
 .meta{color:var(--mut);font-size:12px}
+.md{line-height:1.75;font-size:15px;word-break:break-word}.md h3{font-size:18px;margin:18px 0 8px;padding-bottom:4px;border-bottom:1px solid var(--line)}
+.md h4{font-size:16px;margin:16px 0 6px}.md h5,.md h6{font-size:14px;margin:12px 0 4px;color:var(--mut)}.md p{margin:8px 0}
+.md ul,.md ol{margin:6px 0;padding-left:24px}.md li{margin:3px 0}.md hr{border:0;border-top:1px solid var(--line);margin:14px 0}
+.md code{background:var(--bg);border:1px solid var(--line);border-radius:4px;padding:1px 5px;font-size:13px}
+.md pre{max-height:420px}.md pre code{border:0;padding:0;background:none}
+.md blockquote{margin:8px 0;padding:2px 12px;border-left:3px solid var(--acc);color:var(--mut)}
+.md table{margin:10px 0;font-size:14px}.md th,.md td{border:1px solid var(--line)}
+.stepcard{background:var(--card);border:1px solid var(--line);border-radius:8px;margin:8px 0;padding:0 14px}
+.stepcard>summary{padding:10px 0;cursor:pointer;display:flex;gap:8px;align-items:baseline;flex-wrap:wrap;list-style:none}
+.stepcard>summary::-webkit-details-marker{display:none}.stepcard>summary::before{content:"▸";color:var(--acc)}.stepcard[open]>summary::before{content:"▾"}
+.stepcard .num{display:inline-block;min-width:22px;text-align:center;background:var(--bg);border-radius:10px;font-size:12px}
+.stepcard[open]>summary{border-bottom:1px solid var(--line);margin-bottom:6px}.gatenote{color:var(--warn);margin:6px 0}
 pre{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:10px;overflow:auto;max-height:340px;white-space:pre-wrap;word-break:break-word;font-size:12px}
 details summary{cursor:pointer;color:var(--acc)}a{color:var(--acc)}.row{display:flex;gap:8px;align-items:center}.row input{flex:1}
 """
@@ -109,7 +123,7 @@ def _gate_form(token: str, run_id: str, gate: dict) -> str:
         '<div class="panel">'
         f'<b>{esc(gate.get("gate"))}</b> <span class="mut">(stage {esc(gate.get("stage"))}, 실행 <a href="/runs/{esc(run_id)}">{esc(run_id)}</a>'
         + (f', 대기 시작 {esc(gate["waitingSince"])}' if gate.get("waitingSince") else "") + ')</span>'
-        f'<p>{esc(gate.get("prompt"))}</p><p class="mut">기대하는 응답: {esc(gate.get("outputs"))}</p>'
+        f'<div class="md">{render_md(gate.get("prompt"))}</div><p class="mut">기대하는 응답: {esc(gate.get("outputs"))}</p>'
         f'<form method="post" action="/ui/runs/{esc(run_id)}/gate" class="row"><input type="hidden" name="token" value="{esc(token)}">'
         '<input type="text" name="answer" value="approved" maxlength="2000" required><button type="submit">응답 보내기</button></form></div>'
     )
@@ -205,20 +219,24 @@ def dashboard(runs: list[dict], gates: list[dict], releases: list[dict], *, cont
     return page("sglab 대시보드", body, refresh=4 if busy else None)
 
 
-def _steps_table(steps: list[dict]) -> str:
+def _steps_cards(steps: list[dict]) -> str:
+    """단계마다 카드. 요약은 마크다운으로 그리고(D47) 마지막 단계는 펼쳐 둔다."""
     if not steps:
         return '<p class="mut">기록된 단계가 없습니다.</p>'
-    rows = []
+    cards = []
     for i, s in enumerate(steps, 1):
         run = s.get("run") or {}
-        gates = "".join(f"<div>게이트 {esc(k)}: {esc(v)}</div>" for k, v in (s.get("gates") or {}).items())
         tool = f' <span class="mut">[{esc(run.get("tool"))}]</span>' if run.get("tool") else ""
-        summary = f"<details><summary>요약</summary><pre>{esc(run.get('summary'))}</pre></details>" if run.get("summary") else ""
-        rows.append(
-            f'<tr><td class="num">{i}</td><td>{esc(s.get("stage"))}{tool}<div class="path">{esc(s.get("worker"))}</div></td>'
-            f'<td>{esc(s.get("chosen") or "-")}</td><td class="num">{money(run.get("costUsd")) if run else "-"}</td><td>{gates}{summary}</td></tr>'
+        nxt = f' → <b>{esc(s["chosen"])}</b>' if s.get("chosen") else ""
+        cost = f' · {money(run.get("costUsd"))}' if run else ""
+        gates = "".join(f'<p class="gatenote">게이트 <b>{esc(k)}</b>: {esc(v)}</p>' for k, v in (s.get("gates") or {}).items())
+        body = f'<div class="md">{render_md(run.get("summary"))}</div>' if run.get("summary") else '<p class="mut">요약이 없습니다.</p>'
+        opened = " open" if i == len(steps) else ""
+        cards.append(
+            f'<details class="stepcard"{opened}><summary><span class="num">{i}</span> <b>{esc(s.get("stage"))}</b>{tool}'
+            f' <span class="mut">{esc(s.get("worker"))}</span>{nxt}<span class="mut">{cost}</span></summary>{gates}{body}</details>'
         )
-    return '<table><tr><th class="num">#</th><th>단계</th><th>다음</th><th class="num">비용</th><th>게이트 · 요약</th></tr>' + "".join(rows) + "</table>"
+    return "".join(cards)
 
 
 def _dur(sec: object) -> str:
@@ -267,6 +285,9 @@ def run_page(detail: dict, *, control: bool, token: str, msg: str | None = None)
         parts.append('<div class="panel">' + _cancel_form(token, r["id"], "실행 중단")
                      + ' <span class="mut">진행 중인 에이전트 호출을 끝내고 지금까지의 기록은 남깁니다(이어하기 가능).</span></div>')
     if status == "gate-pending" and gate and not running:
+        review = next((x for x in reversed(detail.get("steps") or []) if x.get("stage") == gate.get("stage") and (x.get("run") or {}).get("summary")), None)
+        if review:
+            parts.append(f'<h2>검토할 내용 <span class="mut">({esc(gate.get("stage"))} 결과)</span></h2><div class="panel md">{render_md(review["run"]["summary"])}</div>')
         parts.append("<h2>응답을 기다리는 게이트</h2>" + (_gate_form(token, r["id"], gate) if control
                                                       else f'<div class="panel">{esc(gate.get("gate"))}: {esc(gate.get("prompt"))}<p class="mut">읽기 전용 모드입니다.</p></div>'))
     elif control and not running and status not in ("completed", "gate-pending"):
@@ -281,7 +302,7 @@ def run_page(detail: dict, *, control: bool, token: str, msg: str | None = None)
         arch = next((s["run"]["data"].get("archive") for s in detail.get("steps", []) if (s.get("run") or {}).get("data", {}) and isinstance(s["run"]["data"], dict) and s["run"]["data"].get("archive")), None)
         parts.append(f'<div class="panel"><b>산출물</b><p>태그 {esc(r.get("tag"))} · 커밋 {esc(str(r.get("commit") or "")[:8])}'
                      + (f' · 릴리즈 <b>{esc(r["release"])}</b>' if r.get("release") else "") + (f'<br><span class="path">{esc(arch)}</span>' if arch else "") + "</p></div>")
-    parts += ["<h2>단계</h2>", _steps_table(detail.get("steps") or [])]
+    parts += ["<h2>단계</h2>", _steps_cards(detail.get("steps") or [])]
     if detail.get("progress"):
         parts += ["<h2>진행 출력</h2>", f'<pre>{esc(chr(10).join(detail["progress"]))}</pre>']
     parts.append("</main>")
