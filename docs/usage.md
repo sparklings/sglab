@@ -113,7 +113,7 @@ uv run sglab run <팩토리 루트> (--request "<요청>" | --request-file <파�
 ```
 
 요청 하나를 blueprint 끝까지 **실제 에이전트(Claude Code CLI)** 로 실행한다. **비용이 들고, 격리가 없어 사용자 계정 권한으로 돈다.**
-규칙은 [decisions.md](decisions.md) 의 D26~D44 이다.
+규칙은 [decisions.md](decisions.md) 의 D26~D45 이다.
 
 | 인자·옵션 | 뜻 |
 |---|---|

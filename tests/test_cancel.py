@@ -183,3 +183,127 @@ class TestKillTree:
         if sys.platform == "win32":  # 조건에 맞는 프로세스가 없으면 tasklist 출력에 이미지 이름(python)이 나오지 않는다
             out = subprocess.run(["tasklist", "/FI", f"PID eq {child_pid.read_text()}"], capture_output=True, text=True).stdout
             assert "python" not in out.lower()
+
+
+class PidProc:
+    """pid 를 가진 가짜 프로세스(job.json 에 pid 를 남기는 경로를 시험한다)."""
+
+    _next = 1000
+
+    def __init__(self):
+        PidProc._next += 1
+        self.pid = PidProc._next
+        self.code = None
+
+    def poll(self):
+        return self.code
+
+
+class PidLauncher:
+    def __init__(self):
+        self.procs = []
+
+    def __call__(self, cmd, run_dir):
+        run_dir.mkdir(parents=True, exist_ok=True)
+        self.procs.append(PidProc())
+        return self.procs[-1]
+
+
+def job_file(tmp_path, run_id):
+    return tmp_path / "runs" / run_id / "job.json"
+
+
+def write_job(tmp_path, run_id, pid=4242, **extra):
+    d = tmp_path / "runs" / run_id
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "meta.json").write_text(json.dumps({"request": "q"}), encoding="utf-8")
+    (d / "job.json").write_text(json.dumps({"pid": pid, "startedAt": "t", **extra}), encoding="utf-8")
+    return d
+
+
+class TestReconcile:
+    def test_launch_records_the_pid(self, tmp_path):
+        launcher = PidLauncher()
+        jobs = JobManager(cfg(tmp_path), launcher, Killer(), alive=lambda pid: False)
+        run_id = jobs.start("요청")
+        assert json.loads(job_file(tmp_path, run_id).read_text(encoding="utf-8"))["pid"] == launcher.procs[0].pid
+
+    def test_finish_is_recorded_with_exit_code(self, tmp_path):
+        launcher = PidLauncher()
+        jobs = JobManager(cfg(tmp_path), launcher, Killer(), alive=lambda pid: False)
+        run_id = jobs.start("요청")
+        launcher.procs[0].code = 3
+        assert not jobs.is_running(run_id)
+        assert json.loads(job_file(tmp_path, run_id).read_text(encoding="utf-8"))["exitCode"] == 3
+
+    def test_dead_job_without_result_becomes_interrupted(self, tmp_path):
+        d = write_job(tmp_path, "r1")
+        JobManager(cfg(tmp_path), Launcher(), Killer(), alive=lambda pid: False)
+        assert json.loads((d / "job-end.json").read_text(encoding="utf-8"))["status"] == "interrupted"
+        assert summarize_run(d).status == "interrupted"
+
+    def test_result_written_after_launch_is_not_interrupted(self, tmp_path):
+        d = write_job(tmp_path, "r1")
+        time.sleep(0.05)
+        (d / "run.json").write_text(json.dumps({"status": "completed", "steps": []}), encoding="utf-8")
+        JobManager(cfg(tmp_path), Launcher(), Killer(), alive=lambda pid: False)
+        assert not (d / "job-end.json").exists()
+
+    def test_already_finished_job_is_left_alone(self, tmp_path):
+        d = write_job(tmp_path, "r1", exitCode=2)
+        JobManager(cfg(tmp_path), Launcher(), Killer(), alive=lambda pid: False)
+        assert not (d / "job-end.json").exists()
+
+    def test_already_marked_run_is_not_marked_twice(self, tmp_path):
+        d = write_job(tmp_path, "r1")
+        (d / "job-end.json").write_text(json.dumps({"status": "cancelled", "at": "t"}), encoding="utf-8")
+        JobManager(cfg(tmp_path), Launcher(), Killer(), alive=lambda pid: False)
+        assert json.loads((d / "job-end.json").read_text(encoding="utf-8"))["status"] == "cancelled"
+
+    def test_live_orphan_counts_as_running_blocks_the_queue_and_can_be_stopped(self, tmp_path):
+        d = write_job(tmp_path, "r1", pid=777)
+        alive = {777}
+        launcher, killer = Launcher(), Killer()
+        jobs = JobManager(cfg(tmp_path), launcher, killer, alive=lambda pid: pid in alive)
+        assert jobs.is_running("r1") and not (d / "job-end.json").exists()
+        jobs.start("둘째")  # 고아가 끝날 때까지 대기열에서 기다린다
+        assert launcher.calls == [] and len(jobs.queue_info()) == 1
+        assert jobs.cancel("r1") == "stopped" and killer.killed and killer.killed[0].pid == 777
+        alive.clear()
+        assert json.loads((d / "job-end.json").read_text(encoding="utf-8"))["status"] == "cancelled"
+        jobs.pump()
+        assert len(launcher.calls) == 1
+
+    def test_orphan_that_dies_later_becomes_interrupted(self, tmp_path):
+        d = write_job(tmp_path, "r1", pid=777)
+        alive = {777}
+        jobs = JobManager(cfg(tmp_path), Launcher(), Killer(), alive=lambda pid: pid in alive)
+        alive.clear()
+        assert not jobs.is_running("r1")
+        assert json.loads((d / "job-end.json").read_text(encoding="utf-8"))["status"] == "interrupted"
+
+
+class TestRealRestart:
+    def test_orphan_survives_a_server_restart_and_is_killed_by_pid(self, tmp_path):
+        def sleeper(cmd, run_dir):
+            run_dir.mkdir(parents=True, exist_ok=True)
+            return subprocess.Popen([sys.executable, "-c", "import time;time.sleep(60)"])
+
+        first = JobManager(cfg(tmp_path), sleeper)
+        run_id = first.start("오래 걸리는 요청")
+        (tmp_path / "runs" / run_id / "meta.json").write_text("{}", encoding="utf-8")
+        pid = json.loads(job_file(tmp_path, run_id).read_text(encoding="utf-8"))["pid"]
+        try:
+            second = JobManager(cfg(tmp_path), sleeper)  # 서버를 다시 켰다. 하위 프로세스는 살아 있다
+            assert second.is_running(run_id) and summarize_run(tmp_path / "runs" / run_id).status == "incomplete"
+            assert second.cancel(run_id) == "stopped"
+            for _ in range(50):
+                if first._procs[run_id].poll() is not None:
+                    break
+                time.sleep(0.1)
+            assert first._procs[run_id].poll() is not None
+            assert summarize_run(tmp_path / "runs" / run_id).status == "cancelled"
+        finally:
+            if first._procs[run_id].poll() is None:
+                kill_tree(first._procs[run_id])
+        assert pid

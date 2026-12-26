@@ -452,8 +452,9 @@ OFS v0.2.0(커밋 `131a6e0`)이 답을 주지 않거나 표현이 모호한 곳�
 - **문제:** 웹에서는 대기열의 작업만 취소할 수 있어, 잘못 쓴 요청이 실행 중이면 끊을 방법이 터미널의 Ctrl+C 뿐이었다. 서버가 죽거나 다시 켜지면 실행 중이던 기록은 그냥 `incomplete` 로 남아 중단한 것인지 끊긴 것인지 알 수 없었다.
 - **결정(실행 중 취소):** `POST /ui/runs/<id>/cancel`, `/api/runs/<id>/cancel` 이 실행 중인 작업이면 하위 프로세스를 **트리째** 끝내고(Windows 는 `taskkill /T /F`, `claude` 자식까지) 기록 폴더에 `job-end.json`(`{"status": "cancelled", "at": ...}`)을 남긴다. 대기열의 작업은 지금처럼 뺀다. API 는 `{"id", "result": "queued"|"stopped"}`. 호출·게이트 응답은 끝날 때마다 기록되므로 중단한 실행은 **이어하기**로 되살릴 수 있다(D31). 새로 시작·이어하기를 하면 표지를 지운다.
 - **상태:** `runs`·API·대시보드의 상태는 `cancelled`(웹 중단)과 `interrupted`(서버가 끊김, 아래 참고)를 더 쓴다. 표지는 `run.json` 보다 **나중일 때만** 상태를 덮고, 완료한 실행은 바꾸지 않는다. 둘 다 이어할 수 있는 기록이라 `runs --prune` 은 `incomplete` 처럼 기본으로 남긴다.
-- **한계:** 중단한 호출이 쓰던 비용과 호출 중이던 stage 의 작업 폴더 변경은 되돌리지 않는다(작업 폴더에 반쯤 쓴 파일이 남을 수 있고, 이어하기는 그 stage 를 처음부터 다시 실행한다).
-- **구현:** `jobs.py`(`kill_tree`, `write_end`, `cancel`), `runs.py`(`summarize_run`, `plan_prune`), `server.py`·`ui.py`(실행 화면의 "실행 중단").
+- **결정(서버가 다시 켜질 때):** 서버가 하위 프로세스를 띄울 때 기록 폴더에 `job.json`(`pid`, `kind`, `startedAt`)을 쓰고, 끝난 것을 알아채면 `exitCode` 를 덧붙인다. `JobManager` 가 만들어질 때(서버 시작) `job.json` 이 있는데 `exitCode`·`job-end.json` 이 없고 시작 뒤에 쓰인 `run.json` 도 없는 기록을 훑어, 프로세스가 죽었으면 `job-end.json` 에 `interrupted` 를 남긴다. **프로세스가 아직 살아 있으면(고아)** 건드리지 않고 실행 중으로 보며(대기열은 끝날 때까지 기다린다) 웹의 "실행 중단"으로 pid 기준으로 끝낼 수 있다. 고아가 나중에 죽으면 같은 규칙으로 정리한다. 이어하기 후보는 `cancelled`·`interrupted` 도 포함한다.
+- **한계:** pid 가 다른 프로세스에 재사용됐을 가능성은 `run.json` 이 시작 뒤에 쓰였는지로만 걸러 낸다(끝나지 않은 실행의 pid 가 재사용되면 고아로 오인할 수 있다). 중단한 호출이 쓰던 비용과 호출 중이던 stage 의 작업 폴더 변경은 되돌리지 않는다(작업 폴더에 반쯤 쓴 파일이 남을 수 있고, 이어하기는 그 stage 를 처음부터 다시 실행한다).
+- **구현:** `jobs.py`(`kill_tree`, `write_end`, `cancel`, `_reconcile`, `PidProc`), `runs.py`(`summarize_run`, `plan_prune`), `server.py`·`ui.py`(실행 화면의 "실행 중단").
 
 ---
 

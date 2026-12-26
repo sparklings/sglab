@@ -13,6 +13,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -82,20 +83,109 @@ def write_end(run_dir: Path, status: str) -> None:
                                     encoding="utf-8", newline="\n")
 
 
+JOB_FILE = "job.json"  # 서버가 띄운 하위 프로세스의 pid·시작 시각·종료 코드(서버가 죽은 뒤에도 남는다, D45)
+
+
+def pid_alive(pid: int) -> bool:
+    if os.name == "nt":
+        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH", "/FO", "CSV"], capture_output=True, text=True, check=False).stdout
+        return f'"{pid}"' in out
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
+class PidProc:
+    """서버가 다시 켜지기 전에 시작한, 살아 있는 하위 프로세스(고아). pid 만 알고 있다."""
+
+    def __init__(self, pid: int, alive: Callable[[int], bool] = pid_alive) -> None:
+        self.pid, self._alive = pid, alive
+
+    def poll(self) -> int | None:
+        return None if self._alive(self.pid) else 0
+
+    def wait(self, timeout: float | None = None) -> int:
+        end = time.monotonic() + (timeout or 0)
+        while self._alive(self.pid):
+            if time.monotonic() >= end:
+                raise subprocess.TimeoutExpired(str(self.pid), timeout or 0)
+            time.sleep(0.1)
+        return 0
+
+    def terminate(self) -> None:
+        os.kill(self.pid, 15)
+
+    def kill(self) -> None:
+        os.kill(self.pid, 9)
+
+
+def _read(p: Path) -> dict:
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 class JobManager:
-    def __init__(self, config: ControlConfig, launcher: Callable[[list[str], Path], Proc] = launch, killer: Callable[[Proc], None] = kill_tree):
+    def __init__(self, config: ControlConfig, launcher: Callable[[list[str], Path], Proc] = launch, killer: Callable[[Proc], None] = kill_tree,
+                 alive: Callable[[int], bool] = pid_alive):
         self.config = config
         self.launcher = launcher
         self.killer = killer
+        self._alive = alive
+        self._orphans: dict[str, int] = {}  # 서버를 다시 켜기 전에 시작해 아직 살아 있는 실행
         self._procs: dict[str, Proc] = {}
         self._lock = threading.RLock()  # pump 스레드와 요청 처리 스레드가 함께 쓴다
         self._queue: list[dict] = self._load_queue()
+        self._reconcile()
 
     # ---- 상태 ----
     def running_ids(self) -> set[str]:
         with self._lock:
-            self._procs = {i: p for i, p in self._procs.items() if p.poll() is None}
-            return set(self._procs)
+            for run_id in [i for i, p in self._procs.items() if p.poll() is not None]:
+                proc = self._procs.pop(run_id)
+                self._update_job(run_id, exitCode=proc.poll())  # 끝난 것을 알아챘으면 남겨 둔다(서버가 죽어도 구분되게)
+            for run_id, pid in list(self._orphans.items()):
+                if not self._alive(pid):
+                    del self._orphans[run_id]
+                    self._mark_if_cut(self.config.log_dir / run_id)
+            return set(self._procs) | set(self._orphans)
+
+    def _reconcile(self) -> None:
+        """서버를 다시 켤 때, 이전 서버가 띄운 실행 중 끊긴 것을 `interrupted` 로 정리한다. 아직 살아 있으면 고아로 기억한다(D45)."""
+        log_dir = self.config.log_dir
+        if not log_dir.is_dir():
+            return
+        queued = {q["runId"] for q in self._queue}
+        for d in sorted(p for p in log_dir.iterdir() if (p / JOB_FILE).is_file() and p.name not in queued):
+            job = _read(d / JOB_FILE)
+            if "exitCode" in job or (d / END_FILE).exists() or self._finished_after_launch(d):
+                continue
+            pid = job.get("pid")
+            if isinstance(pid, int) and self._alive(pid):
+                self._orphans[d.name] = pid
+            else:
+                self._mark_if_cut(d)
+
+    @staticmethod
+    def _finished_after_launch(d: Path) -> bool:
+        """시작한 뒤에 결과(run.json)가 쓰였으면 끝까지 돈 것이다."""
+        return (d / "run.json").exists() and (d / "run.json").stat().st_mtime >= (d / JOB_FILE).stat().st_mtime
+
+    def _mark_if_cut(self, d: Path) -> None:
+        job = _read(d / JOB_FILE)
+        if "exitCode" in job or (d / END_FILE).exists() or not (d / JOB_FILE).is_file() or self._finished_after_launch(d):
+            return
+        write_end(d, "interrupted")
+
+    def _update_job(self, run_id: str, **fields: object) -> None:
+        path = self.config.log_dir / run_id / JOB_FILE
+        job = _read(path)
+        if job:
+            path.write_text(json.dumps({**job, **fields}, ensure_ascii=False), encoding="utf-8", newline="\n")
 
     def is_running(self, run_id: str) -> bool:
         return run_id in self.running_ids()
@@ -119,7 +209,12 @@ class JobManager:
             self._save_queue()
             run_dir = self.config.log_dir / item["runId"]
             (run_dir / END_FILE).unlink(missing_ok=True)  # 새로 시작하면 이전 중단 표지는 지운다
-            self._procs[item["runId"]] = self.launcher(item["cmd"], run_dir)
+            proc = self.launcher(item["cmd"], run_dir)
+            self._procs[item["runId"]] = proc
+            pid = getattr(proc, "pid", None)
+            if isinstance(pid, int):
+                (run_dir / JOB_FILE).write_text(json.dumps({"pid": pid, "kind": item["kind"], "startedAt": datetime.now().isoformat(timespec="seconds")}),
+                                                encoding="utf-8", newline="\n")
 
     # ---- 동작 ----
     def start(self, request: str) -> str:
@@ -176,8 +271,8 @@ class JobManager:
                             pass
                     return "queued"
             if self.is_running(run_id):
-                self.killer(self._procs[run_id])
-                self._procs.pop(run_id, None)
+                proc = self._procs.pop(run_id, None) or PidProc(self._orphans.pop(run_id), self._alive)
+                self.killer(proc)
                 write_end(self.config.log_dir / run_id, "cancelled")
                 return "stopped"
             raise JobError("실행 중이거나 대기열에 있는 작업이 아닙니다.")
