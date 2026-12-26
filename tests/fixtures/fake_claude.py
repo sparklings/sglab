@@ -19,8 +19,10 @@ def main() -> int:
     prompt = sys.stdin.buffer.read().decode("utf-8")
     log = os.environ.get("FAKE_CLAUDE_LOG")
     if log:
+        keys = [k for k in os.environ.get("FAKE_CLAUDE_ENV", "").split(",") if k]  # 기록할 환경 변수 이름(값이 있는 것만)
+        env = {k: os.environ[k] for k in keys if k in os.environ}
         with open(log, "a", encoding="utf-8") as f:
-            f.write(json.dumps({"argv": sys.argv[1:], "prompt": prompt, "cwd": os.getcwd()}, ensure_ascii=False) + "\n")
+            f.write(json.dumps({"argv": sys.argv[1:], "prompt": prompt, "cwd": os.getcwd(), "env": env}, ensure_ascii=False) + "\n")
 
     if "# 판단할 것" in prompt:
         kind, m = "decide", re.search(r"'([^']+)' 다음에", prompt)

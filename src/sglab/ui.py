@@ -315,7 +315,9 @@ def call_page(run_id: str, file: str, data: dict, *, control: bool) -> str:
         parts.append(f'<div class="panel"><span class="badge failed">{esc(data.get("status") or "error")}</span> {esc(data["error"])}</div>')
     usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
     models = data.get("models") if isinstance(data.get("models"), list) else []
-    parts.append(f'<p class="mut">금액 {money(data.get("costUsd"))} — {esc(basis_label(data.get("costBasis")))} · 턴 {esc(data.get("turns"))} · '
+    parts.append(f'<p class="mut">금액 {money(data.get("costUsd"))} — {esc(basis_label(data.get("costBasis")))}'
+                 + (f' (claude 가 보고한 정가 환산 추정 {money(data["listCostUsd"])}, 청구되지 않음)' if data.get("listCostUsd") else "")
+                 + f' · 백엔드 {esc(data.get("backend") or "claude")}' + (f' · 프로필 {esc(data["profile"])}' if data.get("profile") else "") + f' · 턴 {esc(data.get("turns"))} · '
                  f'{_dur(float(data.get("durationMs") or 0) / 1000)} · 종료 사유 {esc(data.get("stopReason") or "-")}</p>')
     if models:
         mrows = "".join(

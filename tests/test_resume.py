@@ -236,3 +236,20 @@ class TestUsageRecording:
         assert s["usage"]["inputTokens"] == 100 * s["agentCalls"] and s["costBasis"] == "list"  # 재사용한 호출의 토큰도 합계에 들어간다
         replayed = load_replay(tmp_path / "log").events[0]["result"]
         assert replayed.usage["inputTokens"] == 100 and replayed.trace and replayed.cost_basis == "list"
+
+
+class TestBackendRecording:
+    def test_call_log_names_backend_profile_and_list_estimate_and_replay_restores_it(self, tmp_path):
+        class Free(UsageAgent):
+            def __call__(self, cfg, prompt, **kw):
+                r = super().__call__(cfg, prompt, **kw)
+                r.cost_usd, r.list_cost_usd, r.cost_basis = 0.0, 0.1, "free"
+                return r
+
+        ex = make(tmp_path, Free(TestGates.SPEC_FLOW), ask=eof)
+        ex.config.profile = "freellm"
+        run(ex)
+        log = json.loads((tmp_path / "log" / "01-triage-work.json").read_text(encoding="utf-8"))
+        assert log["backend"] == "claude" and log["profile"] == "freellm" and log["listCostUsd"] == 0.1 and log["costUsd"] == 0.0
+        assert ex.total_cost == 0.0  # 가상 금액은 비용 상한에 세지 않는다
+        assert load_replay(tmp_path / "log").events[0]["result"].list_cost_usd == 0.1

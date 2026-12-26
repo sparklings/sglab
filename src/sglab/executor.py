@@ -22,7 +22,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .agent import READ_TOOLS, AgentConfig, AgentError, AgentResult, bash_allow_for, call_agent, tools_for_role
+from .agent import READ_TOOLS, AgentConfig, AgentError, AgentResult, bash_allow_for, tools_for_role
+from .backends import call_backend
 from .context import as_dict
 from .loader import load_factory
 from .release import make_release
@@ -105,7 +106,7 @@ def load_replay(log_dir: Path | None) -> Replay:
                 denials=list(data.get("denials") or []), session_id="",
                 usage=dict(data.get("usage") or {}), models=list(data.get("models") or []),
                 cost_basis=str(data.get("costBasis") or "unknown"), stop_reason=str(data.get("stopReason") or ""),
-                trace=list(data.get("trace") or []),
+                trace=list(data.get("trace") or []), list_cost_usd=float(data.get("listCostUsd") or 0.0),
             )
             replay.events.append({"kind": kind, "stage": data["stage"], "result": result})
     return replay
@@ -123,7 +124,7 @@ class AgentExecutor:
         log_dir: Path | None = None,
         ask: Callable[[str], str] | None = None,
         progress: Callable[[str], None] | None = None,
-        agent: AgentFn = call_agent,
+        agent: AgentFn = call_backend,
         gate_answers: dict[str, list[str]] | None = None,
         replay: Replay | None = None,
         verify_fn: Callable[..., Any] | None = None,
@@ -407,7 +408,8 @@ class AgentExecutor:
             "prompt": prompt, "systemPrompt": system, "tools": list(tools), "structured": result.structured, "text": result.text,
             "costUsd": result.cost_usd, "durationMs": result.duration_ms, "turns": result.turns, "denials": result.denials,
             "usage": result.usage, "models": result.models, "costBasis": result.cost_basis,
-            "stopReason": result.stop_reason, "trace": result.trace,
+            "stopReason": result.stop_reason, "trace": result.trace, "listCostUsd": result.list_cost_usd,
+            "backend": self.config.backend, "profile": self.config.profile,
         })
         denied = f"  (거부된 도구 호출 {len(result.denials)}건)" if result.denials else ""
         self.say(f"  ✓ {ctx.name} {kind}  {time.monotonic() - started:.1f}s  ${result.cost_usd:.4f}{denied}")

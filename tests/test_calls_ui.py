@@ -81,3 +81,9 @@ def test_http_call_page_and_bad_names(logs):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_call_page_shows_backend_profile_and_unbilled_list_estimate():
+    data = {**CALL, "costUsd": 0.0, "costBasis": "free", "listCostUsd": 0.04, "backend": "claude", "profile": "freellm"}
+    html = ui.call_page(RUN, "01-implement-work.json", data, control=False)
+    assert "무료" in html and "청구되지 않음" in html and "$0.0400" in html and "프로필 freellm" in html and "백엔드 claude" in html

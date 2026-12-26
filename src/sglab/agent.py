@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -81,6 +82,11 @@ class AgentConfig:
     timeout_s: int = DEFAULT_TIMEOUT_S
     model: str | None = None
     bash_allow: tuple[str, ...] = DEFAULT_BASH_ALLOW
+    # 백엔드와 호출 환경(D51). env 는 설정에서 이름으로 가리킨 환경 변수의 **값**을 담으므로 repr 에 드러내지 않는다.
+    backend: str = "claude"
+    env: dict[str, str] = field(default_factory=dict, repr=False)
+    cost_mode: str = "reported"  # reported=claude 가 보고한 금액 그대로 / free=무료 모델(금액 0, 정가 환산은 listCostUsd 로만 보존)
+    profile: str = ""  # 설정 프로필 이름(기록용)
 
 
 @dataclass
@@ -98,6 +104,7 @@ class AgentResult:
     cost_basis: str = "unknown"  # list=정가 환산 추정 / 그 밖의 값은 claude 가 보고한 그대로
     stop_reason: str = ""
     trace: list = field(default_factory=list)  # 사고·도구 호출·결과·발화(condense_trace)
+    list_cost_usd: float = 0.0  # cost_mode=free 일 때 claude 가 보고한 정가 환산 추정치(실제 청구액 아님)
 
 
 def build_command(
@@ -170,7 +177,7 @@ def call_agent(
     try:
         proc = subprocess.Popen(
             cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            cwd=cfg.workdir,  # 바이트 모드: Windows 텍스트 모드가 \n 을 \r\n 으로 바꾸지 않게 한다
+            cwd=cfg.workdir, env={**os.environ, **cfg.env} if cfg.env else None,  # 바이트 모드: Windows 텍스트 모드가 \n 을 \r\n 으로 바꾸지 않게 한다
         )
     except FileNotFoundError as err:
         raise AgentError("agent-not-found", f"에이전트 명령을 찾을 수 없습니다: {cfg.command[0]}") from err
@@ -201,17 +208,24 @@ def call_agent(
         except ValueError:
             structured = None
     models = normalize_models(raw.get("modelUsage"))
+    cost = float(raw.get("total_cost_usd") or 0.0)
+    list_cost = 0.0
+    basis = cost_basis(models)
+    if cfg.cost_mode == "free":  # 무료 모델: 정가 환산 추정치는 비용이 아니다(D51). 추정치는 따로 보존한다.
+        list_cost, cost, basis = cost, 0.0, "free"
+        models = [{**m, "listCostUsd": m["costUsd"], "costUsd": 0.0, "costBasis": "free"} for m in models]
     return AgentResult(
         text=str(raw.get("result") or ""),
         structured=structured,
-        cost_usd=float(raw.get("total_cost_usd") or 0.0),
+        cost_usd=cost,
         duration_ms=int(raw.get("duration_ms") or 0),
         turns=int(raw.get("num_turns") or 0),
         denials=[_denial_text(d) for d in raw.get("permission_denials") or [] if isinstance(d, dict)],
         session_id=str(raw.get("session_id") or ""),
         usage=normalize_usage(raw.get("usage")),
         models=models,
-        cost_basis=cost_basis(models),
+        cost_basis=basis,
+        list_cost_usd=list_cost,
         stop_reason=str(raw.get("stop_reason") or ""),
         trace=condense_trace(events),
     )
