@@ -5,6 +5,7 @@
 ## [Unreleased]
 
 ### Changed
+- 비메모 웹 앱 실측(docs/nonmemo-measurements.md): 회의실 예약·재고 JSON API 가 각각 $0.90·$0.84 로 첫 시도에 릴리즈까지 완료. 결과물 중립(D65)이 실제 에이전트 실행에서 확인됐다.
 - 결과물 중립(D65, 전체 점검): 팩토리 이름·스킬(`memo-app-layout`→`web-app-layout`)·stage/워커 문구·요청 예시에서 메모 앱 전용 표현을 뺐고, 점검 도구(`probe_deliverable.py`)가 앱의 `url_map`·폼에서 시험 대상을 찾도록 바꿨다(인자 없는 GET 의 5xx 도 실패). 패키지 설명·문서의 "학습용" 표현을 정리하고 README·usage 를 D59~D64 에 맞게 고쳤다.
 - 지원 백엔드 고정(D54): 코딩 에이전트는 Claude Code 와 opencode 두 가지(하나를 골라 사용)이고, gemini·codex·aider 는 감지하지 않는다. 설정 화면에는 확장 방법만 안내한다.
 
