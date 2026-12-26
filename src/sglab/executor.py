@@ -31,6 +31,21 @@ from .runtime import ExecutionStop, ScenarioError, StageContext, StageOutcome
 from .verify import run_verify
 
 _GATE_RETRIES = 3
+_NOTE_HEAD_MAX, _NOTE_SECTION_MAX = 600, 240  # 릴리즈 노트 머리말·섹션 길이 상한(D60 보강). 전문은 실행 기록에 남는다
+
+
+def _clip(text: str, limit: int) -> str:
+    """공백을 정리하고 limit 자를 넘으면 단어(공백) 경계에서 잘라 `…` 를 붙인다."""
+    text = text.strip()
+    if len(text) <= limit:
+        return text  # 짧으면 줄 구성(목록 등)을 그대로 둔다
+    flat = " ".join(text.split())
+    cut = flat[:limit]
+    if " " in cut[limit // 2:]:
+        cut = cut[:cut.rindex(" ")]
+    return cut.rstrip(" ,;:") + "…"
+
+
 RELEASE_APPROVAL = "release_approval"  # 릴리즈 노트·버전 올림을 정하는 stage 이름(D60)
 _MAX_BLOCKED_ROUNDS = 3  # 한 stage 에서 막혔다고 보고해 사람의 지시를 받는 최대 횟수(D58)
 
@@ -366,12 +381,12 @@ class AgentExecutor:
     def _release_notes(self, ctx: StageContext) -> str:
         """변경 이력에 들어갈 릴리즈 노트: 릴리즈 승인 요약 + 스펙·구현·검토·점검 결과 + 점검 경고(회귀 검사 등)(D60)."""
         head = self._last_summary(ctx, RELEASE_APPROVAL) or self._last_summary(ctx, "implement") or self.request
-        lines = [head.strip()]
+        lines = [_clip(head, _NOTE_HEAD_MAX)]
 
         def add(label: str, text: str) -> None:
             text = " ".join(text.split())
             if text:
-                lines.append(f"- {label}: {text[:400]}")
+                lines.append(f"- {label}: {_clip(text, _NOTE_SECTION_MAX)}")
         add("스펙", self._last_summary(ctx, "spec"))
         add("구현", self._last_summary(ctx, "implement"))
         add("검토", self._last_summary(ctx, "review"))

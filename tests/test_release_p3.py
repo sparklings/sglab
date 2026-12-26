@@ -108,6 +108,35 @@ class TestReleaseNotes:
         assert "스펙" not in notes and "경고" not in notes  # triage → implement 경로에는 spec 이 없다
 
 
+class TestNotesLength:
+    LONG = "문장입니다. " * 200  # 1,200자 이상
+
+    def notes(self, tmp_path, approval, **script):
+        tools = FakeTools()
+        run(make(tmp_path, FakeAgent({**FULL, "work:release_approval": approval, **script}), tools=tools))
+        return tools.releases[0]["notes"]
+
+    def test_head_is_clipped_at_a_word_boundary_with_an_ellipsis(self, tmp_path):
+        notes = self.notes(tmp_path, {"summary": self.LONG, "openGates": []})
+        head = notes.splitlines()[0]
+        assert len(head) <= 601 and head.endswith("…") and not head[:-1].endswith(" ")
+
+    def test_sections_are_shorter_than_the_head(self, tmp_path):
+        notes = self.notes(tmp_path, {"summary": "짧은 노트", "openGates": []}, **{"work:implement": {"summary": self.LONG}})
+        line = next(ln for ln in notes.splitlines() if ln.startswith("- 구현:"))
+        assert len(line) <= len("- 구현: ") + 241 and line.endswith("…")
+
+    def test_short_text_is_untouched(self, tmp_path):
+        notes = self.notes(tmp_path, {"summary": "짧은 노트", "openGates": []})
+        assert notes.splitlines()[0] == "짧은 노트" and "…" not in notes
+
+    def test_prompt_asks_for_a_short_note(self, tmp_path):
+        agent = FakeAgent(FULL)
+        run(make(tmp_path, agent))
+        call = next(c for c in agent.calls if c["key"] == "work:release_approval")
+        assert "600자" in call["prompt"] or "600자" in call["system"]
+
+
 class TestCancel:
     def released(self, tmp_path, n=2):
         ws = ws_with(tmp_path)

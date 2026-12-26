@@ -1,6 +1,6 @@
 # sglab TODO
 
-> 마지막 갱신: 2026-12-26 저녁(U1~U4·E1~E6·N3·N4 일부·N7·F1·P1~P3 완료, 결정 D1~D60, 테스트 717 통과). 이 파일은 **목표를 중심으로** 쓴다: 무엇을 만들려는가 → 어디까지 왔나 → 다음에 무엇이 목표에 가장 가깝게 해 주는가.
+> 마지막 갱신: 2026-12-26 저녁(U1~U4·E1~E6·N3·N4 일부·N7·F1·P1~P3 완료, 결정 D1~D60, 테스트 721 통과). 이 파일은 **목표를 중심으로** 쓴다: 무엇을 만들려는가 → 어디까지 왔나 → 다음에 무엇이 목표에 가장 가깝게 해 주는가.
 > 단계가 바뀔 때마다 이 파일을, 작업이 하나 끝날 때마다 CHANGELOG.md 를 갱신한다. 확정한 결정은 [docs/decisions.md](docs/decisions.md), 실측은 `docs/*-measurements.md`, 범위는 [docs/scope.md](docs/scope.md).
 
 ## 1. 목표
@@ -157,7 +157,7 @@
 - [x] **N4(일부)** release 원자성
 - [x] **N7** 요청 해석 확인 게이트(D56), 이전 릴리즈 회귀 검사(D57)
 - [x] **F1** 실패하는 요청 실측(`docs/f1-measurements.md`)
-- 마지막 전체 검증: 717 통과 / 2 건너뜀, `validate factory`·`templates/memo-app` 진단 0건
+- 마지막 전체 검증: 721 통과 / 2 건너뜀, `validate factory`·`templates/memo-app` 진단 0건
 
 ## 8. 결정이 필요한 것
 
@@ -170,6 +170,6 @@
 
 ## 9. 다음 세션 시작 가이드
 
-1. `uv run pytest -q`(717 통과 확인), `uv run sglab validate factory` 와 `templates/memo-app`(진단 0건).
+1. `uv run pytest -q`(721 통과 확인), `uv run sglab validate factory` 와 `templates/memo-app`(진단 0건).
 2. **P4 의 남은 것**(릴리즈 노트 길이 정리는 바로 가능, Python·uv 밖 결과물·실제 코드베이스는 사용자 결정 필요) 또는 **P5(운영·관측)** 를 시작한다.
 3. 실제 에이전트 실행 전에 총액 상한을 사용자에게 알린다.
