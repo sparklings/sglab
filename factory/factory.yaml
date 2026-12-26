@@ -1,6 +1,6 @@
 schemaVersion: "0.2.0"
 name: memo-app
-description: Flask + SQLite 메모 앱(CRUD)을 triage -> spec -> implement -> review -> verify -> release 순서로 개발하는 팩토리.
+description: 요청받은 소프트웨어 결과물(웹 앱, API, 명령줄 도구, 데이터 처리 스크립트 등 Python 프로젝트)을 triage -> spec -> implement -> review -> verify -> release 순서로 개발하는 팩토리.
 
 # 별도의 코드 저장소를 쓰지 않는다. 코드는 작업 폴더에만 존재한다.
 repositories: []

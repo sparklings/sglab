@@ -1,6 +1,6 @@
 """verify stage: 결과물을 결정적으로 점검한다(에이전트 호출 없음). docs/decisions.md D37.
 
-`uv run pytest` 와 서버 없는 점검 도구(`probe_deliverable.py`)를 돌려 통과 여부를 정한다. 서버 기동 스모크는 격리가
+`uv run pytest` 와 서버 없는 점검 도구(`probe_deliverable.py`, Flask 앱일 때) 또는 진입 스크립트의 `--help` 실행 점검(CLI·스크립트일 때)을 돌려 통과 여부를 정한다. 서버 기동 스모크는 격리가
 없는 동안 하지 않는다(D34). 이 모듈은 `uv` 를 부르므로 테스트에서는 `runner` 를 바꿔 끼운다.
 """
 
@@ -64,6 +64,19 @@ def has_flask_app(workdir: Path) -> bool:
     return app.is_file() and "create_app" in app.read_text(encoding="utf-8", errors="replace")
 
 
+def entry_script(workdir: Path) -> Path | None:
+    """Flask 앱이 아닌 결과물의 진입 스크립트. 작업 폴더 바로 아래 `.py` 중 테스트·설정 파일을 빼고
+    `argparse` 또는 `__main__` 을 가진 것이 **하나뿐일 때만** 돌려준다(여럿이면 어느 것이 본체인지 모른다)."""
+    found = []
+    for f in sorted(workdir.glob("*.py")):
+        if f.name.startswith(("test_", "conftest", "setup")) or f.name.endswith("_test.py"):
+            continue
+        text = f.read_text(encoding="utf-8", errors="replace")
+        if "argparse" in text or "__main__" in text:
+            found.append(f)
+    return found[0] if len(found) == 1 else None
+
+
 def run_verify(workdir: Path, runner: Runner = default_runner, timeout: int = 300) -> VerifyResult:
     checks: list[Check] = []
     rc, out = runner(["uv", "run", "pytest", "-q"], workdir, timeout)
@@ -77,4 +90,7 @@ def run_verify(workdir: Path, runner: Runner = default_runner, timeout: int = 30
         except (IndexError, ValueError):
             detail = _last_line(out)
         checks.append(Check("점검 도구", rc == 0, detail))
+    elif (script := entry_script(workdir)) is not None:  # CLI·데이터 스크립트: 실제로 실행되는지 `--help` 로 확인(N3)
+        rc, out = runner(["uv", "run", "python", script.name, "--help"], workdir, 60)
+        checks.append(Check("실행 점검", rc == 0, f"{script.name} --help" if rc == 0 else _last_line(out, "Error", "error")))
     return VerifyResult(all(c.ok for c in checks), checks)

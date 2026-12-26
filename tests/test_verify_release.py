@@ -13,7 +13,8 @@ def runner_with(results: dict):
     calls = []
 
     def run(cmd, cwd, timeout):
-        key = "probe" if "probe_deliverable.py" in " ".join(cmd) else "pytest"
+        text = " ".join(cmd)
+        key = "probe" if "probe_deliverable.py" in text else "help" if "--help" in text else "pytest"
         calls.append(key)
         return results[key]
 
@@ -43,6 +44,25 @@ class TestVerify:
         (tmp_path / "app.py").write_text("def create_app(db): ...\n", encoding="utf-8")
         res = run_verify(tmp_path, runner_with({"pytest": (0, "3 passed"), "probe": (0, '{"a": 1, "b": 2, "실패": []}')}))
         assert res.passed and res.checks[1].detail == "2개 시험"
+
+    def test_command_line_script_gets_a_help_smoke_check(self, tmp_path):
+        # Flask 앱이 아닌 결과물(CLI·데이터 스크립트)은 pytest 만으로는 실제로 실행되는지 모른다 → `--help` 를 한 번 돌린다(N3).
+        (tmp_path / "wordfreq.py").write_text("import argparse\nif __name__ == '__main__':\n    argparse.ArgumentParser().parse_args()\n", encoding="utf-8")
+        (tmp_path / "test_x.py").write_text("import argparse\n", encoding="utf-8")  # 테스트 파일은 후보가 아니다
+        r = runner_with({"pytest": (0, "3 passed"), "help": (0, "usage: wordfreq")})
+        res = run_verify(tmp_path, r)
+        assert res.passed and [c.name for c in res.checks] == ["pytest", "실행 점검"] and "wordfreq.py" in res.checks[1].detail
+        assert r.calls == ["pytest", "help"]
+        bad = run_verify(tmp_path, runner_with({"pytest": (0, "3 passed"), "help": (1, "Traceback\nImportError: no module x")}))
+        assert not bad.passed and "ImportError" in bad.checks[1].detail
+
+    def test_no_help_check_when_ambiguous_or_no_entry_script(self, tmp_path):
+        r = runner_with({"pytest": (0, "1 passed")})
+        (tmp_path / "lib.py").write_text("def f(): ...\n", encoding="utf-8")  # 진입점 아님
+        assert [c.name for c in run_verify(tmp_path, r).checks] == ["pytest"]
+        for n in ("a.py", "b.py"):  # 진입점이 둘 이상이면 어느 것이 본체인지 알 수 없어 건너뛴다
+            (tmp_path / n).write_text("import argparse\n", encoding="utf-8")
+        assert [c.name for c in run_verify(tmp_path, runner_with({"pytest": (0, "1 passed")})).checks] == ["pytest"]
 
     def test_to_dict(self, tmp_path):
         d = run_verify(tmp_path, runner_with({"pytest": (0, "1 passed")})).to_dict()

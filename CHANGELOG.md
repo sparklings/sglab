@@ -12,6 +12,7 @@
 - release: `--log-dir` 가 상대 경로일 때 `git archive` 가 작업 폴더 기준으로 해석되어 아카이브 생성이 실패하던 것을 절대 경로로 고쳤다(E6 에서 발견, 회귀 테스트 추가). 실패한 시도가 태그를 남기는 비원자성은 todo N4 에 기록.
 
 ### Added
+- 일반화 검증(N3): CLI·API 전용·데이터 처리 요청을 claude sonnet-5-5 로 1건씩 실행해 모두 완료·verify 통과([docs/n3-measurements.md](docs/n3-measurements.md)). verify 는 진입 스크립트가 하나인 CLI·스크립트 결과물에 `--help` 실행 점검을 더한다. 팩토리 triage 문구에서 메모 앱 전제를 걷어냈다.
 - 키보드 단축키(E5, D55): 작은 JS 파일 하나로 승인·수정 요청·다음 게이트·단계 이동·도움말(`?`), 입력칸 `Ctrl+Enter` 제출, `:focus-visible` 표시. 인라인 스크립트 없음, CSP 에 `script-src 'self'` 만 추가.
 - E6 실측 비교: 같은 요청을 claude·claude+프록시·opencode 로 돌려 모두 완료·verify 통과를 확인하고 [docs/e6-measurements.md](docs/e6-measurements.md) 에 기록.
 - opencode 백엔드(E4): 프로필의 `--backend opencode` 로 stage 를 opencode 에 맡긴다. 권한은 opencode 권한 규칙(전체 거부 후 역할별 허용)으로 걸어 작업 폴더 밖 접근과 허용 목록 밖 셸 명령을 막고(실측 확인), 설정은 호출마다 환경 변수로 격리한다. 호환 서버(FreeLLMAPI 등)를 직접 제공자로 정의하거나(키는 환경 변수 이름으로만) 사용자의 opencode 설정·모델을 쓴다. 구조화 응답은 JSON 블록 파싱 + 한 번 보정 요청. 모델 이름에서 셸 메타문자를 거절한다. 원격 `--server` 는 지원하지 않는다. 결정 D53.
