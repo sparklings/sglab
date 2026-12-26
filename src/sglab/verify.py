@@ -1,7 +1,7 @@
 """verify stage: 결과물을 결정적으로 점검한다(에이전트 호출 없음). docs/decisions.md D37.
 
-`uv run pytest` 와 서버 없는 점검 도구(`probe_deliverable.py`, Flask 앱일 때) 또는 진입 스크립트의 `--help` 실행 점검(CLI·스크립트일 때)을 돌려 통과 여부를 정한다. 서버 기동 스모크는 격리가
-없는 동안 하지 않는다(D34). 이 모듈은 `uv` 를 부르므로 테스트에서는 `runner` 를 바꿔 끼운다.
+`uv run pytest` 와 서버 없는 점검 도구(`probe_deliverable.py`, Flask 앱일 때)에 이어 sglab 이 서버를 임시 DB 로 띄워 보는 "서버 점검"(D62), 또는 진입 스크립트의
+`--help` 실행 점검(CLI·스크립트일 때)을 돌려 통과 여부를 정한다. 이 모듈은 `uv` 를 부르므로 테스트에서는 `runner` 를 바꿔 끼운다.
 """
 
 from __future__ import annotations
@@ -140,7 +140,10 @@ def regression_check(workdir: Path, runner: Runner, timeout: int) -> Check | Non
     return Check("회귀 검사", True, f"{tag} 테스트 통과", blocking=False)
 
 
-def run_verify(workdir: Path, runner: Runner = default_runner, timeout: int = 300) -> VerifyResult:
+def run_verify(workdir: Path, runner: Runner = default_runner, timeout: int = 300,
+               server_check: Callable[[Path], Check | None] | None = None) -> VerifyResult:
+    """`server_check` 는 서버를 띄운 점검(D62). 생략하면 기본 runner 일 때만 실제로 띄우고, runner 를 바꿔 끼운 시험에서는 하지 않는다."""
+    workdir = Path(workdir).resolve()  # 하위 명령이 cwd=workdir 에서 같은 경로를 인자로 받으므로 상대 경로면 겹쳐 깨진다
     checks: list[Check] = []
     rc, out = runner(["uv", "run", "pytest", "-q"], workdir, timeout)
     checks.append(Check("pytest", rc == 0, _last_line(out, "passed", "failed", "error", "no tests")))
@@ -153,6 +156,13 @@ def run_verify(workdir: Path, runner: Runner = default_runner, timeout: int = 30
         except (IndexError, ValueError):
             detail = _last_line(out)
         checks.append(Check("점검 도구", rc == 0, detail))
+        if rc == 0:  # 점검 도구가 통과한 Flask 앱만 실제로 서버를 띄워 본다(실패했으면 어차피 verify 가 실패한다)
+            if server_check is None and runner is default_runner:
+                from .server_smoke import smoke_server
+                server_check = smoke_server
+            extra = server_check(workdir) if server_check else None
+            if extra is not None:
+                checks.append(extra)
     elif (script := entry_script(workdir)) is not None:  # CLI·데이터 스크립트: 실제로 실행되는지 `--help` 로 확인(N3)
         rc, out = runner(["uv", "run", "python", script.name, "--help"], workdir, 60)
         checks.append(Check("실행 점검", rc == 0, f"{script.name} --help" if rc == 0 else _last_line(out, "Error", "error")))

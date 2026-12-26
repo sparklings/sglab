@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import zipfile
+from pathlib import Path
 
 from sglab.deliverable import ensure_repo, tags
 from sglab.release import make_release, next_version
@@ -246,3 +247,16 @@ class TestToolStages:
 def RuntimeError_():
     from sglab.agent import AgentError
     return AgentError("agent-error", "실패")
+
+
+def test_run_verify_accepts_a_relative_workdir(tmp_path, monkeypatch):
+    """상대 경로 작업 폴더도 점검 도구가 같은 경로를 이중으로 해석하지 않는다(P4 실측에서 발견)."""
+    (tmp_path / "ws").mkdir()
+    monkeypatch.chdir(tmp_path)
+    seen = []
+
+    def runner(cmd, cwd, timeout):
+        seen.append((cmd, cwd))
+        return 0, "1 passed"
+    run_verify(Path("ws"), runner)
+    assert seen[0][1].is_absolute()

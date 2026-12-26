@@ -56,7 +56,7 @@ sglab simulate / explore <루트>
 | `runtime.py` | 미니 런타임. 검증을 통과한 팩토리의 blueprint 를 시나리오대로 따라가며 방문 기록(`Trace`)을 만든다 | 공유 blueprint(`extends`) 해석. 에이전트는 `executor` 를 받았을 때만 실행 |
 | `agent.py` | `claude -p` 한 번 호출: 명령 구성(안전 플래그, 역할별 도구, 허용 목록), 타임아웃과 프로세스 트리 종료, 출력 파싱 | 프롬프트 내용, blueprint 해석 |
 | `deliverable.py` | 작업 폴더를 git 저장소로 다룸(`ensure_repo`, 커밋, `run/<id>` 태그). 에이전트가 아니라 sglab 이 git 을 부른다 | 실행 순회 |
-| `verify.py` | verify stage: pytest + 점검 도구를 돌려 통과 여부를 정함 | 서버 기동 |
+| `verify.py` | verify stage: pytest + 점검 도구 + 서버 점검(`server_smoke.py`)으로 통과 여부를 정함 | 에이전트에 서버 실행 권한 주기 |
 | `release.py` | release stage: CHANGELOG 커밋, `v0.N` 태그, zip 아카이브 | 배포 |
 | `probe_deliverable.py` | 결과물(Flask 앱)을 서버 없이 시험하는 스크립트. 결과물의 가상환경에서 실행한다(sglab 이 import 하지 않음) | |
 | `server.py` | `serve`: 로컬 전용 HTTP(읽기 API, 대시보드·실행 화면, `--control` 일 때 POST). Host·Origin·토큰·본문 크기 검사 | 외부 노출, 인증 |

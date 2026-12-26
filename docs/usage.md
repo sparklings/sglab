@@ -200,7 +200,7 @@ uv run sglab runs [--log-dir .sglab-run] [--limit 20] [--format text|json]
 
 기록 정리: `uv run sglab runs --prune --keep 5` 는 최근 5개를 뺀 지울 후보만 보여 주고, `--yes` 를 붙여야 지운다. 끝나지 않은(이어할 수 있는) 기록은 `--include-incomplete` 가 없으면 남긴다([D35](decisions.md#d35-결과물-점검-도구와-기록-정리)).
 
-결과물 점검(서버를 띄우지 않는다): `uv run --project workspace python src/sglab/probe_deliverable.py workspace`. 500 이나 예외가 있으면 종료 코드 1.
+결과물 점검(서버를 띄우지 않는다): `uv run --project workspace python src/sglab/probe_deliverable.py workspace`. 500 이나 예외가 있으면 종료 코드 1. verify stage 는 여기에 더해 sglab 이 서버를 임시 DB 로 잠깐 띄워 GET 경로의 5xx 를 본다(`서버 점검`, D62).
 
 ## serve: 대시보드, 읽기 전용 API, 웹 UI
 
