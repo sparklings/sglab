@@ -155,12 +155,14 @@ class AgentExecutor:
         max_review_rounds: int = 4,
         gate_timeout: float | None = None,
         sleep: Callable[[float], None] = time.sleep,
+        checks_since: float | None = None,
     ):
         if max_cost is not None and max_cost <= 0:
             raise ValueError("max_cost 는 0 보다 커야 합니다.")
         if retries < 0 or max_verify_failures < 1 or max_review_rounds < 1:
             raise ValueError("retries 는 0 이상, max_verify_failures·max_review_rounds 는 1 이상이어야 합니다.")
         self.max_review_rounds = max_review_rounds
+        self.checks_since = checks_since  # 확인 시나리오로 인정할 SPEC.md 의 최소 수정 시각(실행 시작 시각, D71)
         self.max_cost, self.retries, self.max_verify_failures, self.sleep = max_cost, retries, max_verify_failures, sleep
         self.config = config
         self.verify_fn, self.release_fn = verify_fn, release_fn  # None 이면 호출 시점의 run_verify·make_release(테스트에서 바꿔 끼울 수 있게)
@@ -354,7 +356,7 @@ class AgentExecutor:
     def _run_tool(self, ctx: StageContext, role: str) -> dict:
         wd = self.config.workdir
         if role == "verify":
-            res = (self.verify_fn or run_verify)(wd)
+            res = self.verify_fn(wd) if self.verify_fn else run_verify(wd, **({"checks_since": self.checks_since} if self.checks_since is not None else {}))
             return {"summary": res.summary, "data": res.to_dict()}
         notes = self._release_notes(ctx)
         try:

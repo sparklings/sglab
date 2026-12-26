@@ -194,7 +194,7 @@ class TestToolStages:
         results = iter([False, True])
 
         class Flaky(FakeTools):
-            def verify(self, wd):
+            def verify(self, wd, **kw):
                 self.passed = next(results)
                 return super().verify(wd)
 

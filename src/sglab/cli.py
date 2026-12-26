@@ -124,6 +124,14 @@ def _select_profile(args: argparse.Namespace, meta: dict) -> tuple[Profile, obje
         raise ScenarioError(str(err)) from err
 
 
+def _started_ts(meta: dict) -> float:
+    """이어하기 때 처음 실행의 시작 시각(확인 시나리오가 이 시각 뒤에 쓴 스펙인지 가리는 기준, D71)."""
+    try:
+        return datetime.fromisoformat(str(meta["startedAt"])).timestamp()
+    except (KeyError, ValueError):
+        return datetime.now().timestamp()
+
+
 def _confirm_run(args: argparse.Namespace, config: AgentConfig, resume_dir: Path | None = None, limits: dict | None = None,
                  profile: Profile | None = None) -> bool:
     limits = limits or {}
@@ -272,6 +280,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         executor = AgentExecutor.from_factory(
             args.root, config=config, request=request, log_dir=log_dir, gate_answers=gate_answers, replay=replay,
             max_cost=max_cost, retries=retries, max_verify_failures=max_vf, max_review_rounds=max_rr, gate_timeout=gate_timeout,
+            checks_since=_started_ts(meta) if resume_dir is not None else datetime.now().timestamp(),
         )
         trace = simulate(args.root, Scenario(max_steps=args.max_steps), executor)
     except (ScenarioError, FileNotFoundError, OSError) as err:

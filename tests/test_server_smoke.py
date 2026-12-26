@@ -125,3 +125,53 @@ class TestRunVerifyIntegration:
         b.mkdir()
         res = run_verify(self.flask_ws(b), self.runner)  # runner 를 바꿔 끼우면 실제 서버를 띄우지 않는다(uv·포트를 쓰지 않는다)
         assert [c.name for c in res.checks] == ["pytest", "점검 도구"]
+
+
+class TestScenariosOnSmoke:
+    """D71: 서버 점검이 같은 서버에서 스펙의 확인 시나리오를 실행하고 결과를 `extra` 로 돌려준다."""
+
+    SCN = [{"name": "목록이 열린다", "steps": [{"do": "GET /", "expect": {"status": 200, "contains": ["x"]}}]}]
+
+    def test_scenarios_run_on_the_same_server(self, tmp_path):
+        c = smoke_server(tmp_path, command=serve({"/": 200}), startup_timeout=15, scenarios=self.SCN)
+        assert c.ok and [e.name for e in c.extra] == ["확인 시나리오"] and c.extra[0].ok
+
+    def test_failing_scenario_is_a_blocking_failure(self, tmp_path):
+        bad = [{"name": "없는 것", "steps": [{"do": "GET /nope-nope", "expect": {"status": 200}}]}]
+        # 라우트에 없는 경로는 404 → 시나리오 실패, 서버 점검 자체는 통과
+        c = smoke_server(tmp_path, command=serve({"/": 200}), startup_timeout=15, scenarios=bad)
+        assert c.ok and not c.extra[0].ok and c.extra[0].blocking and "없는 것" in c.extra[0].detail
+
+    def test_scenarios_are_skipped_when_get_checks_fail(self, tmp_path):
+        c = smoke_server(tmp_path, command=serve({"/": 200, "/boom": 500}), startup_timeout=15, scenarios=self.SCN)
+        assert not c.ok and c.extra == []
+
+    def test_no_scenarios_means_no_extra(self, tmp_path):
+        assert smoke_server(tmp_path, command=serve({"/": 200}), startup_timeout=15).extra == []
+
+    def test_runner_is_injectable_and_gets_the_loopback_base(self, tmp_path):
+        seen = []
+        smoke_server(tmp_path, command=serve({"/": 200}), startup_timeout=15, scenarios=self.SCN,
+                     scenario_runner=lambda base, s: seen.append(base) or [{"name": "n", "ok": True, "failure": ""}])
+        assert seen and seen[0].startswith("http://127.0.0.1:")
+
+
+class TestVerifyScenarioNotes:
+
+    def test_missing_block_is_a_non_blocking_note(self, tmp_path):
+        from sglab.verify import _scenario_notes
+        (tmp_path / "SPEC.md").write_text("# 스펙", encoding="utf-8")
+        found, notes = _scenario_notes(tmp_path, None)
+        assert found is None and notes[0].ok and not notes[0].blocking and "요구 대조를 하지 못했다" in notes[0].detail
+
+    def test_bad_block_is_a_blocking_failure(self, tmp_path):
+        from sglab.verify import _scenario_notes
+        (tmp_path / "SPEC.md").write_text("```sglab-checks\n{깨짐\n```", encoding="utf-8")
+        found, notes = _scenario_notes(tmp_path, None)
+        assert found is None and not notes[0].ok and notes[0].blocking and "형식 오류" in notes[0].detail
+
+    def test_valid_block(self, tmp_path):
+        from sglab.verify import _scenario_notes
+        (tmp_path / "SPEC.md").write_text('```sglab-checks\n{"scenarios": [{"name": "a", "steps": [{"do": "GET /", "expect": {"status": 200}}]}]}\n```', encoding="utf-8")
+        found, notes = _scenario_notes(tmp_path, None)
+        assert found and notes == []

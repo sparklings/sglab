@@ -33,6 +33,7 @@ from . import ui
 from .flow import compute_flow
 from .metrics import compute_alerts, compute_metrics
 from .connectivity import check_connection, detect_agents_cached
+from .changes import run_changes
 from .deliverable import GitError
 from .jobs import JobBusy, JobError, JobManager
 from .release import ReleaseError, cancel_release, latest_version, release_tags
@@ -57,6 +58,29 @@ def _run_dir(log_dir: Path, run_id: str) -> Path | None:
         return None
     d = log_dir / run_id
     return d if (d / "meta.json").is_file() else None
+
+
+def _changes(log_dir: Path, run_id: str, *, with_diff: bool = True) -> dict | None:
+    """실행이 결과물에 만든 변경(P7). 끝난 실행은 결과 커밋까지, 게이트에서 멈춘 실행은 작업 폴더까지. 그 밖은 None."""
+    d = _run_dir(log_dir, run_id)
+    if d is None:
+        return None
+    meta, result = _read_json(d / "meta.json"), _read_json(d / "run.json")
+    wd = Path(str(meta["workdir"])) if meta.get("workdir") else None
+    if wd is None or not (wd / ".git").exists():
+        return None
+    status = result.get("status")
+    commit = (result.get("deliverable") or {}).get("commit") if isinstance(result.get("deliverable"), dict) else None
+    if status == "completed" and commit:
+        use = commit
+    elif status == "gate-pending":
+        use = None
+    else:
+        return None
+    try:
+        return run_changes(wd, meta.get("baseCommit"), use, with_diff=with_diff)
+    except (GitError, OSError):
+        return None
 
 
 def _release_state(version: str, commit: object, tag_map: dict[str, str], latest: str | None) -> str:
@@ -161,6 +185,11 @@ def settings_view() -> dict:
     }
 
 
+def _change_summary(log_dir: Path, run_id: str) -> dict | None:
+    ch = _changes(log_dir, run_id, with_diff=False)
+    return {k: ch[k] for k in ("mode", "fileCount", "added", "deleted")} if ch else None
+
+
 def _detail(log_dir: Path, run_id: str, jobs: JobManager | None) -> dict | None:
     d = _run_dir(log_dir, run_id)
     if d is None:
@@ -171,7 +200,8 @@ def _detail(log_dir: Path, run_id: str, jobs: JobManager | None) -> dict | None:
     return {"run": summarize_run(d).to_dict(), "usage": run_info.get("usage"), "costBasis": run_info.get("costBasis"), "calls": call_index(d), "meta": _read_json(d / "meta.json"), "steps": steps,
             "logs": [p.name for _, _, _, p in _log_files(d)], "running": bool(jobs and jobs.is_running(run_id)),
             "pendingGate": result.get("pendingGate") if isinstance(result.get("pendingGate"), dict) else None, "progress": _progress(d),
-            "flow": compute_flow(d, running=bool(jobs and jobs.is_running(run_id))), "plan": jobs.plan_info(run_id) if jobs else None}
+            "flow": compute_flow(d, running=bool(jobs and jobs.is_running(run_id))), "plan": jobs.plan_info(run_id) if jobs else None,
+            "changeSummary": _change_summary(log_dir, run_id)}
 
 
 def route(log_dir: Path, target: str, jobs: JobManager | None = None, preview: PreviewManager | None = None) -> tuple[int, object]:
@@ -221,6 +251,9 @@ def route(log_dir: Path, target: str, jobs: JobManager | None = None, preview: P
             if detail and detail.get("plan"):
                 detail["plan"] = {"file": detail["plan"]["file"]}  # 본문은 /plan 으로만 준다
             return 200, detail
+        if len(rest) == 3 and rest[2] == "changes":
+            ch = _changes(log_dir, rest[1])
+            return (200, ch) if ch is not None else (404, {"error": "보여 줄 변경이 없습니다(끝난 실행이거나 게이트에서 멈춘 실행만 볼 수 있습니다)"})
         if len(rest) == 3 and rest[2] == "plan":
             info = jobs.plan_info(rest[1]) if jobs else None
             return (200, info) if info else (404, {"error": "고칠 수 있는 계획 문서가 없습니다"})
@@ -291,6 +324,10 @@ def make_server(log_dir: Path, host: str = "127.0.0.1", port: int = 3944, *, job
                 return self._html(200, ui.dashboard(runs, _gates(log_dir, jobs), _releases(log_dir, jobs.config.workdir if jobs else None), queue=jobs.queue_info() if jobs else [], control=control, token=secret if control else "",
                                                     workdir=workdir, msg=msg, preview=preview.status() if preview else None, model_unset=model_unset(jobs),
                                                     projects=_projects_view(jobs) if jobs else None))
+            if len(segs) == 3 and segs[0] == "runs" and segs[2] == "changes":
+                ch = _changes(log_dir, segs[1])
+                if ch is not None:
+                    return self._html(200, ui.changes_page(segs[1], ch, control=control))
             if len(segs) == 2 and segs[0] == "runs":
                 detail = _detail(log_dir, segs[1], jobs)
                 if detail is not None:

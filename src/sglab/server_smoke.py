@@ -73,6 +73,7 @@ def smoke_server(
     workdir: Path, *, command: Callable[[int], list[str]] | None = None, startup_timeout: float = 60.0, request_timeout: float = 5.0,
     max_routes: int = MAX_ROUTES, launcher: Callable = launch_preview, killer: Callable = kill_tree,
     getter: Callable[[str, float], int | str] = http_get, port_fn: Callable[[], int] = free_port,
+    scenarios: list[dict] | None = None, scenario_runner: Callable[[str, list[dict]], list[dict]] | None = None,
 ) -> Check:
     workdir = Path(workdir).resolve()
     port = port_fn()
@@ -110,7 +111,14 @@ def smoke_server(
                 failures.append(f"{path} → {status}")
         if failures:
             return Check("서버 점검", False, "; ".join(failures[:5]) + (f" 외 {len(failures) - 5}개" if len(failures) > 5 else ""))
-        return Check("서버 점검", True, f"{len(paths)}개 경로 GET 정상 응답(5xx 없음, 포트 {port})")
+        ok = Check("서버 점검", True, f"{len(paths)}개 경로 GET 정상 응답(5xx 없음, 포트 {port})")
+        if scenarios:  # 같은 서버에서 스펙의 확인 시나리오를 실행한다(D71)
+            from . import scenarios as sc
+            results = (scenario_runner or sc.run_http)(f"http://{HOST}:{port}", scenarios)
+            res = sc.to_check(results)
+            if res is not None:
+                ok.extra.append(res)
+        return ok
     finally:
         if proc is not None:
             try:

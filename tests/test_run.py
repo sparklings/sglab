@@ -49,7 +49,7 @@ class FakeTools:
     def __init__(self, passed=True):
         self.passed, self.verifies, self.releases = passed, [], []
 
-    def verify(self, wd):
+    def verify(self, wd, **kw):
         from sglab.verify import Check, VerifyResult
         self.verifies.append(wd)
         return VerifyResult(self.passed, [Check("pytest", self.passed, "3 passed" if self.passed else "1 failed")])
@@ -254,7 +254,7 @@ class TestStuckProtection:
 
     def test_forward_review_after_a_verify_failure_is_not_a_rejection(self, tmp_path):
         class FlakyVerify(FakeTools):  # 첫 verify 만 실패한다
-            def verify(self, wd):
+            def verify(self, wd, **kw):
                 self.passed = bool(self.verifies)
                 return super().verify(wd)
         agent = FakeAgent({**FULL, "work:review": [{"summary": "통과", "next": "verify"}, {"summary": "통과", "next": "verify"}]})

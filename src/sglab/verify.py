@@ -30,6 +30,7 @@ class Check:
     ok: bool
     detail: str = ""
     blocking: bool = True  # False 면 실패해도 verify 를 막지 않고 경고로만 남긴다(회귀 검사)
+    extra: list["Check"] = field(default_factory=list)  # 같은 서버 기동에서 함께 얻은 다른 점검(확인 시나리오, D71)
 
 
 @dataclass
@@ -140,11 +141,25 @@ def regression_check(workdir: Path, runner: Runner, timeout: int) -> Check | Non
     return Check("회귀 검사", True, f"{tag} 테스트 통과", blocking=False)
 
 
+def _scenario_notes(workdir: Path, since: float | None) -> tuple[list[dict] | None, list[Check]]:
+    """스펙의 확인 시나리오(D71). 형식이 틀리면 막는 점검, 없거나 오래된 것이면 막지 않는 안내를 돌려준다."""
+    from . import scenarios as sc
+    found, note = sc.load(workdir, since)
+    if note.startswith(sc.ERROR_PREFIX):
+        return None, [Check("확인 시나리오", False, note)]
+    if found is None:
+        why = note or "스펙에 sglab-checks 블록이 없다(스펙 단계를 건너뛴 작은 변경이면 정상)"
+        return None, [Check("확인 시나리오", True, f"없음 — 요구 대조를 하지 못했다. {why}", blocking=False)]
+    return found, []
+
+
 def run_verify(workdir: Path, runner: Runner = default_runner, timeout: int = 300,
-               server_check: Callable[[Path], Check | None] | None = None) -> VerifyResult:
-    """`server_check` 는 서버를 띄운 점검(D62). 생략하면 기본 runner 일 때만 실제로 띄우고, runner 를 바꿔 끼운 시험에서는 하지 않는다."""
+               server_check: Callable[[Path], Check | None] | None = None, checks_since: float | None = None) -> VerifyResult:
+    """`server_check` 는 서버를 띄운 점검(D62). 생략하면 기본 runner 일 때만 실제로 띄우고, runner 를 바꿔 끼운 시험에서는 하지 않는다.
+    `checks_since` 는 실행 시작 시각: 이보다 먼저 쓴 SPEC.md 의 확인 시나리오는 이전 실행의 것이라 쓰지 않는다(D71)."""
     workdir = Path(workdir).resolve()  # 하위 명령이 cwd=workdir 에서 같은 경로를 인자로 받으므로 상대 경로면 겹쳐 깨진다
     checks: list[Check] = []
+    real = runner is default_runner  # 시험에서 runner 를 바꿔 끼웠으면 시나리오를 다루지 않는다
     rc, out = runner(["uv", "run", "pytest", "-q"], workdir, timeout)
     checks.append(Check("pytest", rc == 0, _last_line(out, "passed", "failed", "error", "no tests")))
     if has_flask_app(workdir):
@@ -157,15 +172,24 @@ def run_verify(workdir: Path, runner: Runner = default_runner, timeout: int = 30
             detail = _last_line(out)
         checks.append(Check("점검 도구", rc == 0, detail))
         if rc == 0:  # 점검 도구가 통과한 Flask 앱만 실제로 서버를 띄워 본다(실패했으면 어차피 verify 가 실패한다)
+            scn, notes = _scenario_notes(workdir, checks_since) if real else (None, [])
             if server_check is None and runner is default_runner:
                 from .server_smoke import smoke_server
-                server_check = smoke_server
+                server_check = lambda wd: smoke_server(wd, scenarios=scn)  # noqa: E731
             extra = server_check(workdir) if server_check else None
             if extra is not None:
                 checks.append(extra)
+                checks.extend(extra.extra)
+            if not (extra is not None and extra.extra):
+                checks.extend(notes)
     elif (script := entry_script(workdir)) is not None:  # CLI·데이터 스크립트: 실제로 실행되는지 `--help` 로 확인(N3)
         rc, out = runner(["uv", "run", "python", script.name, "--help"], workdir, 60)
         checks.append(Check("실행 점검", rc == 0, f"{script.name} --help" if rc == 0 else _last_line(out, "Error", "error")))
+        if rc == 0 and runner is default_runner:  # 확인 시나리오(CLI): 인자·표준입력을 넣어 실제로 실행해 본다(D71)
+            from . import scenarios as sc
+            scn, notes = _scenario_notes(workdir, checks_since)
+            res = sc.to_check(sc.run_cli(script, workdir, scn or []))
+            checks.extend([res] if res else notes if scn is None else [])
     reg = regression_check(workdir, runner, timeout)
     if reg is not None:
         checks.append(reg)

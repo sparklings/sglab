@@ -27,6 +27,7 @@ tr:last-child td{border-bottom:0}.mut{color:var(--mut)}.num{text-align:right;whi
 .badge{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;border:1px solid var(--line)}
 .completed{color:var(--ok);border-color:var(--ok)}.running{color:var(--acc);border-color:var(--acc)}.gate-pending{color:var(--warn);border-color:var(--warn)}
 .failed,.cancelled,.interrupted,.incomplete,.cost-limit,.verify-failed,.review-limit,.blocked,.agent-error,.agent-timeout,.step-limit,.invalid-choice,.resume-mismatch,.agent-not-found{color:var(--bad);border-color:var(--bad)}
+.diff{font:12px/1.5 ui-monospace,Consolas,monospace;white-space:pre-wrap;word-break:break-all;margin:0;padding:8px;background:#fafafa;border:1px solid var(--line);border-radius:6px;overflow-x:auto}.diff .add{background:#e6f6e6;display:block}.diff .del{background:#fbe9e7;display:block}.diff .hunk{color:#6a5acd;display:block}
 .bar{height:6px;background:var(--acc);border-radius:3px;min-width:1px}.panel{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:14px;margin-bottom:12px}
 textarea,input[type=text]{width:100%;padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg);font:inherit}
 button{padding:7px 14px;border:0;border-radius:6px;background:var(--acc);color:#fff;font:inherit;cursor:pointer}button.sec{background:transparent;color:var(--acc);border:1px solid var(--acc)}
@@ -746,6 +747,45 @@ def _flow_panel(flow: dict | None) -> str:
     return banner + '<ol class="flow">' + "".join(steps) + "</ol>"
 
 
+def _changes_panel(run_id: str, summary: dict | None) -> str:
+    """변경 요약 한 줄과 상세 링크(P7). 게이트에서 사람이 "에이전트 말" 대신 실제 변경을 볼 수 있게 한다."""
+    if not summary:
+        return ""
+    where = "결과 커밋 기준" if summary.get("mode") == "commit" else "아직 커밋 전(승인하면 이 내용이 릴리즈된다)"
+    return (f'<div class="panel"><b>변경 내용</b> — {esc(summary["fileCount"])}개 파일 · <span style="color:#1a7f37">+{esc(summary["added"])}</span> '
+            f'<span style="color:#b42318">−{esc(summary["deleted"])}</span> <span class="mut">({esc(where)})</span> '
+            f'<a href="/runs/{esc(run_id)}/changes">변경 보기 →</a></div>')
+
+
+def _diff_html(diff: str) -> str:
+    out = []
+    for ln in diff.splitlines():
+        cls = "hunk" if ln.startswith("@@") else "add" if ln.startswith("+") else "del" if ln.startswith("-") else ""
+        out.append(f'<span class="{cls}">{esc(ln)}</span>' if cls else esc(ln) + "\n")
+    return "".join(out)
+
+
+def changes_page(run_id: str, data: dict, *, control: bool) -> str:
+    """실행이 만든 변경의 파일 목록과 diff. 모든 값을 이스케이프한다."""
+    names = {"added": "새 파일", "modified": "수정", "deleted": "삭제"}
+    where = "결과 커밋 기준" if data.get("mode") == "commit" else "작업 폴더 기준(아직 커밋 전)"
+    parts = [_header(control), f'<main><p><a href="/runs/{esc(run_id)}">← {esc(run_id)}</a></p><h2 style="margin-top:0">변경 내용</h2>',
+             f'<p class="mut">{esc(data["fileCount"])}개 파일 · +{esc(data["added"])} −{esc(data["deleted"])} · {esc(where)}</p>']
+    if data.get("truncated"):
+        parts.append('<p class="warn">크기 상한 때문에 일부 파일이나 diff 가 잘렸습니다. 전체는 결과물 폴더에서 <code>git diff</code> 로 보세요.</p>')
+    if not data["files"]:
+        parts.append('<p class="mut">변경된 파일이 없습니다.</p>')
+    for f in data["files"]:
+        head = f'<summary><b>{esc(f["path"])}</b> <span class="mut">{esc(names.get(f["status"], f["status"]))} · +{esc(f["added"])} −{esc(f["deleted"])}</span></summary>'
+        if f.get("binary"):
+            body = '<p class="mut">바이너리 파일이라 내용을 보이지 않습니다.</p>'
+        else:
+            body = f'<pre class="diff">{_diff_html(f.get("diff") or "")}</pre>' + ('<p class="mut">… 이 파일은 잘렸습니다.</p>' if f.get("truncated") else "")
+        parts.append(f'<details class="panel" open>{head}{body}</details>')
+    parts.append("</main>")
+    return page("변경 내용 · " + run_id, "".join(parts))
+
+
 def run_page(detail: dict, *, control: bool, token: str, msg: str | None = None) -> str:
     r, meta = detail["run"], detail.get("meta") or {}
     running = bool(detail.get("running"))
@@ -761,6 +801,7 @@ def run_page(detail: dict, *, control: bool, token: str, msg: str | None = None)
         review = next((x for x in reversed(detail.get("steps") or []) if x.get("stage") == gate.get("stage") and (x.get("run") or {}).get("summary")), None)
         if review:
             parts.append(f'<h2>검토할 내용 <span class="mut">({esc(gate.get("stage"))} 결과)</span></h2><div class="panel md">{render_md(review["run"]["summary"])}</div>')
+        parts.append(_changes_panel(r["id"], detail.get("changeSummary")))
         parts.append('<h2 id="gate">응답을 기다리는 게이트</h2>' + (_gate_form(token, r["id"], gate, detail.get("plan")) if control
                                                       else f'<div class="panel">{_decisions_block(gate)}{esc(gate.get("gate"))}: {esc(gate.get("prompt"))}<p class="mut">읽기 전용 모드입니다.</p></div>'))
     elif control and not running and status not in ("completed", "gate-pending"):
@@ -769,6 +810,8 @@ def run_page(detail: dict, *, control: bool, token: str, msg: str | None = None)
     parts.append(f'<div class="panel"><b>요청</b><p>{esc(r["request"])}</p>'
                  f'<p class="mut">비용 {money(r["cost"])} · 호출 {esc(r["calls"])} · 되돌림 {esc(r["loops"])} · 모델 {esc(_models_text(r))} · 시작 {esc(r.get("startedAt"))}'
                  f'<br>작업 폴더 {esc(meta.get("workdir"))}</p></div>')
+    if status != "gate-pending":
+        parts.append(_changes_panel(r["id"], detail.get("changeSummary")))
     if r.get("path"):
         parts.append(f'<p class="path">경로: {esc(" → ".join(r["path"]))}</p>')
     if r.get("tag") or r.get("release"):

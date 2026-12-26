@@ -94,7 +94,7 @@ class TestReleaseNotes:
         from sglab.verify import Check, VerifyResult
 
         class Warn(FakeTools):
-            def verify(self, wd):
+            def verify(self, wd, **kw):
                 return VerifyResult(True, [Check("pytest", True, "3 passed"), Check("회귀 검사", False, "test_old 실패", blocking=False)])
         tools = Warn()
         run(make(tmp_path, FakeAgent(FULL), tools=tools))
