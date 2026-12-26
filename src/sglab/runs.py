@@ -58,6 +58,25 @@ def _log_files(d: Path) -> list[tuple[int, str, str, Path]]:
     return sorted(out)
 
 
+def call_index(d: Path) -> list[dict]:
+    """호출(work·decide) 기록 한 줄 요약. 화면의 "호출 기록" 목록용(D50). 오류로 끝난 호출도 보인다."""
+    out = []
+    for _, stage, kind, p in _log_files(d):
+        if kind not in ("work", "decide"):
+            continue
+        data = _read_json(p)
+        usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+        trace = data.get("trace") if isinstance(data.get("trace"), list) else []
+        out.append({
+            "file": p.name, "stage": stage, "kind": kind, "costUsd": float(data.get("costUsd") or 0.0),
+            "durationMs": int(data.get("durationMs") or 0), "costBasis": data.get("costBasis"),
+            "inputTokens": int(usage.get("inputTokens") or 0), "outputTokens": int(usage.get("outputTokens") or 0),
+            "toolCalls": sum(1 for x in trace if isinstance(x, dict) and x.get("kind") == "tool"),
+            "error": data.get("error"), "tool": data.get("tool"),
+        })
+    return out
+
+
 def summarize_run(d: Path) -> RunSummary:
     meta, result = _read_json(d / "meta.json"), _read_json(d / "run.json")
     s = RunSummary(id=d.name, log_dir=str(d.resolve()), request=str(meta.get("request", "")),

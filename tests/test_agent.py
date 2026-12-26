@@ -194,3 +194,30 @@ class TestCallAgent:
         fake({"work:triage": {"stdout": json.dumps(raw)}})
         result = call_agent(config(tmp_path), PROMPT, tools=READ_TOOLS, schema=SCHEMA)
         assert result.structured == {"summary": "문자열 JSON"}
+
+
+class TestUsageAndTrace:
+    """D49·D50: stream-json 이벤트와 result 의 사용량을 호출 결과에 담는다."""
+
+    def test_command_streams_events(self, tmp_path):
+        cmd = build_command(config(tmp_path), tools=READ_TOOLS, schema=SCHEMA)
+        assert cmd[cmd.index("--output-format") + 1] == "stream-json" and "--verbose" in cmd  # stream-json 은 --verbose 가 필요하다
+
+    def test_usage_models_and_basis_are_recorded(self, tmp_path, fake):
+        fake({"work:triage": {"cost": 0.02}})
+        r = call_agent(config(tmp_path), PROMPT, tools=READ_TOOLS, schema=SCHEMA)
+        assert r.usage["inputTokens"] == 100 and r.usage["cacheReadTokens"] == 5 and r.usage["thinkingTokens"] == 3
+        assert r.models[0]["model"] == "fake-model" and r.models[0]["costUsd"] == 0.02
+        assert r.cost_basis == "list" and r.stop_reason == "end_turn"
+
+    def test_activity_trace_has_tool_calls_and_results(self, tmp_path, fake):
+        fake({"work:triage": {"tools": ["Read", "Grep"]}})
+        r = call_agent(config(tmp_path), PROMPT, tools=READ_TOOLS, schema=SCHEMA)
+        assert [x["kind"] for x in r.trace] == ["tool", "result", "tool", "result"]
+        assert r.trace[0]["name"] == "Read" and r.trace[3]["text"] == "Grep 결과"
+
+    def test_old_single_json_output_still_parses_without_usage(self, tmp_path, fake):
+        raw = {"type": "result", "is_error": False, "result": json.dumps({"summary": "옛 출력"}), "total_cost_usd": 0.5}
+        fake({"work:triage": {"stdout": json.dumps(raw)}})
+        r = call_agent(config(tmp_path), PROMPT, tools=READ_TOOLS, schema=SCHEMA)
+        assert r.cost_usd == 0.5 and r.usage["inputTokens"] == 0 and r.models == [] and r.cost_basis == "unknown" and r.trace == []

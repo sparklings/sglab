@@ -32,7 +32,7 @@ from . import ui
 from .flow import compute_flow
 from .jobs import JobBusy, JobError, JobManager
 from .preview import PreviewManager
-from .runs import _log_files, _read_json, list_runs, summarize_run
+from .runs import _log_files, _read_json, call_index, list_runs, summarize_run
 
 MAX_BODY = 65536
 PLAN_MAX_BODY = 1_048_576  # 계획 문서(SPEC.md)를 폼으로 보내면 한글이 퍼센트 인코딩돼 커진다(D48)
@@ -41,6 +41,7 @@ CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-u
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 _ID = re.compile(r"^[A-Za-z0-9._-]+$")
 _LOG = re.compile(r"^\d+-[A-Za-z0-9_.-]+-(work|gate|decide)\.json$")
+_CALL = re.compile(r"^\d+-[A-Za-z0-9_.-]+-(work|decide)\.json$")
 _GATE_MSG = re.compile(r"게이트 '([^']+)'\(stage '([^']+)'\)")
 
 
@@ -106,7 +107,8 @@ def _detail(log_dir: Path, run_id: str, jobs: JobManager | None) -> dict | None:
         return None
     result = _read_json(d / "run.json")
     steps = result.get("steps") if isinstance(result.get("steps"), list) else []
-    return {"run": summarize_run(d).to_dict(), "meta": _read_json(d / "meta.json"), "steps": steps,
+    run_info = result.get("run") if isinstance(result.get("run"), dict) else {}
+    return {"run": summarize_run(d).to_dict(), "usage": run_info.get("usage"), "costBasis": run_info.get("costBasis"), "calls": call_index(d), "meta": _read_json(d / "meta.json"), "steps": steps,
             "logs": [p.name for _, _, _, p in _log_files(d)], "running": bool(jobs and jobs.is_running(run_id)),
             "pendingGate": result.get("pendingGate") if isinstance(result.get("pendingGate"), dict) else None, "progress": _progress(d),
             "flow": compute_flow(d, running=bool(jobs and jobs.is_running(run_id))), "plan": jobs.plan_info(run_id) if jobs else None}
@@ -222,6 +224,10 @@ def make_server(log_dir: Path, host: str = "127.0.0.1", port: int = 3944, *, job
                 if _ID.match(segs[1]) and segs[1] not in (".", "..") and d.is_dir() and not (d / "meta.json").exists():
                     position = next((q["position"] for q in (jobs.queue_info() if jobs else []) if q["runId"] == segs[1]), None)
                     return self._html(200, ui.startup_failure_page(segs[1], _progress(d), control=control, queue_position=position, token=secret if control else ""))
+            if len(segs) == 4 and segs[0] == "runs" and segs[2] == "calls" and _ID.match(segs[1]) and _CALL.match(segs[3]):
+                d = _run_dir(log_dir, segs[1])
+                if d is not None and (d / segs[3]).is_file():
+                    return self._html(200, ui.call_page(segs[1], segs[3], _read_json(d / segs[3]), control=control))
             return self._html(404, ui.not_found_page(control))
 
         # ---- POST ----

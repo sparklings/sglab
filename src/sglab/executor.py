@@ -103,6 +103,9 @@ def load_replay(log_dir: Path | None) -> Replay:
                 text=data.get("text") or "", structured=data.get("structured"), cost_usd=float(data.get("costUsd") or 0.0),
                 duration_ms=int(data.get("durationMs") or 0), turns=int(data.get("turns") or 0),
                 denials=list(data.get("denials") or []), session_id="",
+                usage=dict(data.get("usage") or {}), models=list(data.get("models") or []),
+                cost_basis=str(data.get("costBasis") or "unknown"), stop_reason=str(data.get("stopReason") or ""),
+                trace=list(data.get("trace") or []),
             )
             replay.events.append({"kind": kind, "stage": data["stage"], "result": result})
     return replay
@@ -157,6 +160,8 @@ class AgentExecutor:
         self.pending_gate: dict | None = None  # gate-pending 으로 멈췄을 때 기다리는 게이트(웹 UI 가 응답 폼을 만든다)
         self.replayed_cost = 0.0
         self._was_replay = False
+        self.usage_total: dict[str, int] = {}  # 호출 전체의 토큰 합계(이어하기로 재사용한 호출 포함, D49)
+        self.cost_bases: set[str] = set()
 
     @classmethod
     def from_factory(cls, root: str | Path, **kwargs: Any) -> AgentExecutor:
@@ -173,6 +178,8 @@ class AgentExecutor:
     # ---- Executor 프로토콜 ----
     def summary(self) -> dict:
         out = {"totalCostUsd": round(self.total_cost, 6), "agentCalls": self.calls}
+        if self.usage_total:
+            out |= {"usage": dict(self.usage_total), "costBasis": ",".join(sorted(self.cost_bases)) or "unknown"}
         if self.replayed:  # 이어하기: 누적 값과 이번 실행에서 새로 쓴 비용을 구분한다
             out |= {"replayedCalls": self.replayed, "newCostUsd": round(self.total_cost - self.replayed_cost, 6)}
         return out
@@ -376,6 +383,7 @@ class AgentExecutor:
             self.replayed += 1
             self.total_cost += result.cost_usd
             self.replayed_cost += result.cost_usd
+            self._tally(result)
             self.say(f"↺ {ctx.name} ({ctx.worker or '-'}) {kind}  이전 실행 결과 재사용  ${result.cost_usd:.4f}")
             return result
         started = time.monotonic()
@@ -394,13 +402,22 @@ class AgentExecutor:
                     continue
                 raise ExecutionStop(err.status, f"stage '{ctx.name}': {err}") from err
         self.total_cost += result.cost_usd
+        self._tally(result)
         self._log(ctx, kind, {
             "prompt": prompt, "systemPrompt": system, "tools": list(tools), "structured": result.structured, "text": result.text,
             "costUsd": result.cost_usd, "durationMs": result.duration_ms, "turns": result.turns, "denials": result.denials,
+            "usage": result.usage, "models": result.models, "costBasis": result.cost_basis,
+            "stopReason": result.stop_reason, "trace": result.trace,
         })
         denied = f"  (거부된 도구 호출 {len(result.denials)}건)" if result.denials else ""
         self.say(f"  ✓ {ctx.name} {kind}  {time.monotonic() - started:.1f}s  ${result.cost_usd:.4f}{denied}")
         return result
+
+    def _tally(self, result: AgentResult) -> None:
+        for k, v in result.usage.items():
+            self.usage_total[k] = self.usage_total.get(k, 0) + int(v or 0)
+        if result.usage or result.models:
+            self.cost_bases.add(result.cost_basis)
 
     def _check_cost(self, ctx: StageContext) -> None:
         """새 호출을 시작하기 전에 누적 비용이 상한에 닿았으면 멈춘다(이어하기로 재사용한 비용도 센다). 넘는 폭은 호출 한 번 이내."""

@@ -20,6 +20,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .trace import condense_trace, cost_basis, normalize_models, normalize_usage
+
 DEFAULT_TIMEOUT_S = 900
 READ_TOOLS = ("Read", "Grep", "Glob")
 # 역할(worker.md 의 workerRole)별 최소 권한. 모르는 역할은 읽기 전용이다.
@@ -90,6 +92,12 @@ class AgentResult:
     turns: int
     denials: list[str] = field(default_factory=list)
     session_id: str = ""
+    # 비용·사용량 상세와 활동 기록(D49, D50). 옛 기록·가짜 응답에는 비어 있다.
+    usage: dict = field(default_factory=dict)  # 토큰 종류별(normalize_usage)
+    models: list = field(default_factory=list)  # 모델별 토큰·금액(normalize_models)
+    cost_basis: str = "unknown"  # list=정가 환산 추정 / 그 밖의 값은 claude 가 보고한 그대로
+    stop_reason: str = ""
+    trace: list = field(default_factory=list)  # 사고·도구 호출·결과·발화(condense_trace)
 
 
 def build_command(
@@ -100,7 +108,7 @@ def build_command(
     exe = shutil.which(cfg.command[0]) or cfg.command[0]
     cmd = [
         exe, *cfg.command[1:],
-        "-p", "--output-format", "json", "--no-session-persistence",
+        "-p", "--output-format", "stream-json", "--verbose", "--no-session-persistence",
         "--restricted", "--permission-prompts", "none",
         "--permission-mode", permission_mode or permission_mode_for(cfg, tools) or cfg.permission_mode,
         "--json-schema", json.dumps(schema, ensure_ascii=False),
@@ -130,6 +138,29 @@ def _denial_text(d: dict) -> str:
     return f"{d.get('tool_name', '?')} {detail}".strip()
 
 
+def _parse_events(out: str) -> list[dict]:
+    """stream-json 은 한 줄에 JSON 하나. 옛 단일 JSON 출력도 같은 방식으로 읽힌다. 줄 단위로 읽을 수 없으면 통째로 시도한다."""
+    events = []
+    for line in out.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            events = []
+            break
+        if isinstance(obj, dict):
+            events.append(obj)
+    if events:
+        return events
+    try:
+        obj = json.loads(out)
+    except ValueError:
+        return []
+    return [obj] if isinstance(obj, dict) else []
+
+
 def call_agent(
     cfg: AgentConfig, prompt: str, *, tools: tuple[str, ...], schema: dict, system_prompt: str = "", permission_mode: str | None = None
 ) -> AgentResult:
@@ -156,10 +187,10 @@ def call_agent(
     err_text = err_b.decode("utf-8", errors="replace")
     if proc.returncode != 0:
         raise AgentError("agent-error", f"에이전트가 종료 코드 {proc.returncode} 로 끝났습니다: {(err_text or out)[-500:].strip()}")
-    try:
-        raw: dict[str, Any] = json.loads(out)
-    except ValueError as err:
-        raise AgentError("agent-error", f"에이전트 출력이 JSON 이 아닙니다: {out[:300].strip()}") from err
+    events = _parse_events(out)
+    raw = next((e for e in reversed(events) if e.get("type") == "result"), None) or (events[-1] if len(events) == 1 else None)
+    if raw is None:
+        raise AgentError("agent-error", f"에이전트 출력이 JSON 이 아닙니다: {out[:300].strip()}")
     if raw.get("is_error"):
         raise AgentError("agent-error", f"에이전트가 오류를 보고했습니다: {str(raw.get('result', ''))[:500]}")
     structured = raw.get("structured_output")
@@ -169,6 +200,7 @@ def call_agent(
             structured = parsed if isinstance(parsed, dict) else None
         except ValueError:
             structured = None
+    models = normalize_models(raw.get("modelUsage"))
     return AgentResult(
         text=str(raw.get("result") or ""),
         structured=structured,
@@ -177,4 +209,9 @@ def call_agent(
         turns=int(raw.get("num_turns") or 0),
         denials=[_denial_text(d) for d in raw.get("permission_denials") or [] if isinstance(d, dict)],
         session_id=str(raw.get("session_id") or ""),
+        usage=normalize_usage(raw.get("usage")),
+        models=models,
+        cost_basis=cost_basis(models),
+        stop_reason=str(raw.get("stop_reason") or ""),
+        trace=condense_trace(events),
     )

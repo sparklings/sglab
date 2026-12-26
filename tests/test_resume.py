@@ -207,3 +207,32 @@ class TestCliResume:
         assert main(cli(tmp_path, "--yes")) == 130
         err = capsys.readouterr().err
         assert "중단했습니다" in err and "--resume" in err and str(tmp_path / "runs") in err
+
+
+class UsageAgent(FakeAgent):
+    """FakeAgent 의 응답에 사용량·활동 기록을 붙인다."""
+
+    def __call__(self, cfg, prompt, **kw):
+        r = super().__call__(cfg, prompt, **kw)
+        r.usage = {"inputTokens": 100, "outputTokens": 10}
+        r.models = [{"model": "m1", "costUsd": r.cost_usd, "costBasis": "list"}]
+        r.cost_basis, r.stop_reason = "list", "end_turn"
+        r.trace = [{"kind": "tool", "id": "t", "name": "Read", "input": "{}"}]
+        return r
+
+
+class TestUsageRecording:
+    def test_call_log_has_usage_models_basis_and_trace(self, tmp_path):
+        run(make(tmp_path, UsageAgent(TestGates.SPEC_FLOW), ask=eof))
+        log = json.loads((tmp_path / "log" / "01-triage-work.json").read_text(encoding="utf-8"))
+        assert log["usage"] == {"inputTokens": 100, "outputTokens": 10} and log["models"][0]["model"] == "m1"
+        assert log["costBasis"] == "list" and log["stopReason"] == "end_turn" and log["trace"][0]["name"] == "Read"
+
+    def test_replay_restores_details_and_summary_totals_include_them(self, tmp_path):
+        run(make(tmp_path, UsageAgent(TestGates.SPEC_FLOW), ask=eof))  # triage·spec 2회 호출
+        executor = make(tmp_path, UsageAgent(TestGates.SPEC_FLOW), ask=lambda p: "approved", replay=load_replay(tmp_path / "log"))
+        run(executor)
+        s = executor.summary()
+        assert s["usage"]["inputTokens"] == 100 * s["agentCalls"] and s["costBasis"] == "list"  # 재사용한 호출의 토큰도 합계에 들어간다
+        replayed = load_replay(tmp_path / "log").events[0]["result"]
+        assert replayed.usage["inputTokens"] == 100 and replayed.trace and replayed.cost_basis == "list"

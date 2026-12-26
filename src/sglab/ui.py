@@ -7,6 +7,7 @@ JavaScript 를 쓰지 않는다(서버 렌더링 + `<form>` + 메타 새로고�
 from __future__ import annotations
 
 import html
+import json
 
 from .md import render as render_md
 
@@ -58,6 +59,7 @@ textarea.code{font:13px/1.6 ui-monospace,Consolas,monospace;min-height:320px;whi
 .stepcard .num{display:inline-block;min-width:22px;text-align:center;background:var(--bg);border-radius:10px;font-size:12px}
 .stepcard[open]>summary{border-bottom:1px solid var(--line);margin-bottom:6px}.gatenote{color:var(--warn);margin:6px 0}
 pre{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:10px;overflow:auto;max-height:340px;white-space:pre-wrap;word-break:break-word;font-size:12px}
+.act{background:var(--card);border:1px solid var(--line);border-radius:8px;margin:6px 0;padding:0 12px}.act>summary{padding:8px 0}.act.thinking{opacity:.8}.act.result pre{max-height:200px}
 details summary{cursor:pointer;color:var(--acc)}a{color:var(--acc)}.row{display:flex;gap:8px;align-items:center}.row input{flex:1}
 """
 
@@ -261,6 +263,97 @@ def _steps_cards(steps: list[dict]) -> str:
     return "".join(cards)
 
 
+_BASIS_LABEL = {
+    "list": "정가 환산 추정(실제 청구액 아님)", "actual": "실제 청구액", "free": "무료", "mixed": "여러 종류 혼합", "unknown": "알 수 없음",
+}
+
+
+def basis_label(basis: object) -> str:
+    return _BASIS_LABEL.get(str(basis), str(basis or "알 수 없음"))
+
+
+def tok(value: object) -> str:
+    try:
+        return f"{int(value):,}"
+    except (TypeError, ValueError):
+        return "-"
+
+
+def _usage_panel(usage: dict | None, basis: object, total_cost: object) -> str:
+    """실행 전체의 토큰 합계. 금액의 성격을 같이 적어 정가 환산 추정과 실비를 헷갈리지 않게 한다(D49)."""
+    if not usage:
+        return ""
+    cells = [("입력", "inputTokens"), ("출력", "outputTokens"), ("캐시 읽기", "cacheReadTokens"), ("캐시 쓰기", "cacheCreationTokens"), ("사고", "thinkingTokens")]
+    row = "".join(f"<td class=\"num\">{tok(usage.get(k))}</td>" for _, k in cells)
+    head = "".join(f"<th class=\"num\">{esc(n)}</th>" for n, _ in cells)
+    return (f'<h2>토큰 사용량</h2><table><tr>{head}</tr><tr>{row}</tr></table>'
+            f'<p class="mut">금액 {money(total_cost)} — {esc(basis_label(basis))}. 사고 토큰은 출력에 포함되어 있습니다.</p>')
+
+
+def _calls_section(run_id: str, calls: list[dict]) -> str:
+    """호출 기록 목록. 각 줄에서 에이전트 활동(도구 호출·결과)과 프롬프트를 볼 수 있다(D50)."""
+    if not calls:
+        return ""
+    rows = []
+    for c in calls:
+        label = f'<a href="/runs/{esc(run_id)}/calls/{esc(c["file"])}">{esc(c["stage"])} · {esc(c["kind"])}</a>'
+        note = f' <span class="badge failed">{esc(c["error"])[:60]}</span>' if c.get("error") else ""
+        rows.append(f'<tr><td>{label}{note}</td><td class="num">{tok(c["inputTokens"])}</td><td class="num">{tok(c["outputTokens"])}</td>'
+                    f'<td class="num">{esc(c["toolCalls"])}</td><td class="num">{_dur(c["durationMs"] / 1000)}</td><td class="num">{money(c["costUsd"])}</td></tr>')
+    return ('<h2>호출 기록</h2><table><tr><th>호출</th><th class="num">입력 토큰</th><th class="num">출력 토큰</th>'
+            '<th class="num">도구 호출</th><th class="num">시간</th><th class="num">금액</th></tr>' + "".join(rows) + "</table>")
+
+
+_TRACE_LABEL = {"thinking": "사고", "text": "발화", "tool": "도구 호출", "result": "도구 결과", "note": "알림"}
+
+
+def call_page(run_id: str, file: str, data: dict, *, control: bool) -> str:
+    """호출 하나의 상세: 사용량·모델별 금액, 에이전트 활동, 프롬프트."""
+    name = file.removesuffix(".json")
+    parts = [_header(control), f'<main><p><a href="/runs/{esc(run_id)}">← {esc(run_id)}</a></p><h2 style="margin-top:0">{esc(name)}</h2>']
+    if data.get("error"):
+        parts.append(f'<div class="panel"><span class="badge failed">{esc(data.get("status") or "error")}</span> {esc(data["error"])}</div>')
+    usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+    models = data.get("models") if isinstance(data.get("models"), list) else []
+    parts.append(f'<p class="mut">금액 {money(data.get("costUsd"))} — {esc(basis_label(data.get("costBasis")))} · 턴 {esc(data.get("turns"))} · '
+                 f'{_dur(float(data.get("durationMs") or 0) / 1000)} · 종료 사유 {esc(data.get("stopReason") or "-")}</p>')
+    if models:
+        mrows = "".join(
+            f'<tr><td>{esc(m.get("model"))}<br><span class="mut">{esc(m.get("provider"))}</span></td><td class="num">{tok(m.get("inputTokens"))}</td>'
+            f'<td class="num">{tok(m.get("outputTokens"))}</td><td class="num">{tok(m.get("cacheReadTokens"))}</td><td class="num">{tok(m.get("cacheCreationTokens"))}</td>'
+            f'<td class="num">{tok(m.get("thinkingTokens"))}</td><td class="num">{money(m.get("costUsd"))}<br><span class="mut">{esc(basis_label(m.get("costBasis")))}</span></td></tr>'
+            for m in models)
+        parts.append('<h2>모델별 사용량</h2><table><tr><th>모델</th><th class="num">입력</th><th class="num">출력</th><th class="num">캐시 읽기</th>'
+                     '<th class="num">캐시 쓰기</th><th class="num">사고</th><th class="num">금액</th></tr>' + mrows + "</table>")
+    elif usage:
+        parts.append(_usage_panel(usage, data.get("costBasis"), data.get("costUsd")))
+    if data.get("denials"):
+        parts.append('<h2>거부된 도구 호출</h2><ul>' + "".join(f"<li><code>{esc(x)}</code></li>" for x in data["denials"]) + "</ul>")
+    trace = data.get("trace") if isinstance(data.get("trace"), list) else []
+    if trace:
+        items = []
+        for t in trace:
+            kind = str(t.get("kind"))
+            title = esc(_TRACE_LABEL.get(kind, kind))
+            if kind == "tool":
+                head, body = f'{title} <b>{esc(t.get("name"))}</b>', f'<pre>{esc(t.get("input"))}</pre>'
+            elif kind == "result":
+                head, body = title + (' <span class="badge failed">오류</span>' if t.get("error") else ""), f'<pre>{esc(t.get("text"))}</pre>'
+            else:
+                head, body = title, f'<pre>{esc(t.get("text"))}</pre>'
+            items.append(f'<details class="act {esc(kind)}"{" open" if kind in ("tool", "text") else ""}><summary>{head}</summary>{body}</details>')
+        parts += ["<h2>에이전트 활동</h2>", "".join(items)]
+    else:
+        parts.append('<p class="mut">이 호출에는 활동 기록이 없습니다(이전 버전 기록이거나 도구 단계).</p>')
+    if data.get("structured") is not None:
+        parts.append(f'<details class="act"><summary>구조화된 응답</summary><pre>{esc(json.dumps(data["structured"], ensure_ascii=False, indent=2))}</pre></details>')
+    for label, key in (("프롬프트", "prompt"), ("시스템 프롬프트", "systemPrompt")):
+        if data.get(key):
+            parts.append(f'<details class="act"><summary>{label}</summary><pre>{esc(data[key])}</pre></details>')
+    parts.append("</main>")
+    return page(f"{name} · sglab", "".join(parts))
+
+
 def _dur(sec: object) -> str:
     try:
         n = int(float(sec))
@@ -326,6 +419,8 @@ def run_page(detail: dict, *, control: bool, token: str, msg: str | None = None)
         parts.append(f'<div class="panel"><b>산출물</b><p>태그 {esc(r.get("tag"))} · 커밋 {esc(str(r.get("commit") or "")[:8])}'
                      + (f' · 릴리즈 <b>{esc(r["release"])}</b>' if r.get("release") else "") + (f'<br><span class="path">{esc(arch)}</span>' if arch else "") + "</p></div>")
     parts += ["<h2>단계</h2>", _steps_cards(detail.get("steps") or [])]
+    parts.append(_usage_panel(detail.get("usage"), detail.get("costBasis"), r.get("cost")))
+    parts.append(_calls_section(r["id"], detail.get("calls") or []))
     if detail.get("progress"):
         parts += ["<h2>진행 출력</h2>", f'<pre>{esc(chr(10).join(detail["progress"]))}</pre>']
     parts.append("</main>")
