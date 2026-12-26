@@ -8,10 +8,16 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shutil
 import subprocess
+import tempfile
+import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
+
+from .deliverable import GitError, git, tags
 
 PROBE_SCRIPT = Path(__file__).with_name("probe_deliverable.py")
 Runner = Callable[[list[str], Path, int], tuple[int, str]]
@@ -22,6 +28,7 @@ class Check:
     name: str
     ok: bool
     detail: str = ""
+    blocking: bool = True  # False 면 실패해도 verify 를 막지 않고 경고로만 남긴다(회귀 검사)
 
 
 @dataclass
@@ -33,11 +40,11 @@ class VerifyResult:
     def summary(self) -> str:
         head = "통과" if self.passed else "실패"
         lines = [f"verify {head}"]
-        lines += [f"- {c.name}: {'통과' if c.ok else '실패'}" + (f" ({c.detail})" if c.detail else "") for c in self.checks]
+        lines += [f"- {c.name}: {'통과' if c.ok else ('실패' if c.blocking else '경고')}" + (f" ({c.detail})" if c.detail else "") for c in self.checks]
         return "\n".join(lines)
 
     def to_dict(self) -> dict:
-        return {"passed": self.passed, "checks": [{"name": c.name, "ok": c.ok, "detail": c.detail} for c in self.checks]}
+        return {"passed": self.passed, "checks": [{"name": c.name, "ok": c.ok, "detail": c.detail, "blocking": c.blocking} for c in self.checks]}
 
 
 def default_runner(cmd: list[str], cwd: Path, timeout: int) -> tuple[int, str]:
@@ -77,6 +84,62 @@ def entry_script(workdir: Path) -> Path | None:
     return found[0] if len(found) == 1 else None
 
 
+_TEST_DEF = re.compile(r"^\s*(?:async\s+)?def (test_\w+)", re.M)
+REGRESS_DIR = ".regress_prev"
+
+
+def previous_release(workdir: Path) -> str | None:
+    """가장 최근 릴리즈 태그(`v0.N` 중 최댓값). 저장소가 아니거나 릴리즈가 없으면 None."""
+    if not (workdir / ".git").exists():
+        return None
+    try:
+        nums = [(int(m.group(1)), t) for t in tags(workdir, "v") if (m := re.fullmatch(r"v0\.(\d+)", t))]
+    except GitError:
+        return None
+    return max(nums)[1] if nums else None
+
+
+def _test_names(root: Path) -> set[str]:
+    names: set[str] = set()
+    for f in root.rglob("test_*.py"):
+        names |= set(_TEST_DEF.findall(f.read_text(encoding="utf-8", errors="replace")))
+    return names
+
+
+def regression_check(workdir: Path, runner: Runner, timeout: int) -> Check | None:
+    """이전 릴리즈의 `tests/` 를 새 코드에 돌린다(N7). 경고만 하고 막지 않는다: 요청이 동작을 일부러 바꿨다면 이전 테스트가 실패하는 것이 맞다.
+    실패한 테스트와, 지금은 없어진 이전 테스트 이름을 알려서 릴리즈 승인 때 사람이 "의도한 변경인지" 보게 한다."""
+    tag = previous_release(workdir)
+    if tag is None:
+        return None
+    dest = workdir / REGRESS_DIR
+    try:
+        shutil.rmtree(dest, ignore_errors=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "prev.zip"
+            if git(workdir, "archive", "--format=zip", "-o", str(archive), tag, "tests", check=False).returncode != 0:
+                return None  # 이전 릴리즈에 tests/ 가 없다
+            dest.mkdir()
+            with zipfile.ZipFile(archive) as z:
+                z.extractall(dest)
+        old_names = _test_names(dest)
+        gone = sorted(old_names - _test_names(workdir / "tests")) if (workdir / "tests").is_dir() else sorted(old_names)
+        rc, out = runner(["uv", "run", "pytest", "-q", REGRESS_DIR, "-p", "no:cacheprovider"], workdir, timeout)
+    except (GitError, OSError, zipfile.BadZipFile):
+        return None
+    finally:
+        shutil.rmtree(dest, ignore_errors=True)
+    failed = sorted(set(re.findall(r"FAILED \S*?::(\w+)", out)))
+    notes = []
+    if rc != 0:
+        notes.append(f"이전 릴리즈 {tag} 의 테스트가 새 코드에서 실패: " + (", ".join(failed[:8]) if failed else _last_line(out, "failed", "error")))
+    if gone:
+        notes.append(f"{tag} 에 있던 테스트 {len(gone)}개가 삭제·이름 변경됨: " + ", ".join(gone[:8]))
+    if notes:
+        return Check("회귀 검사", rc == 0, "; ".join(notes) + " — 의도한 동작 변경인지 확인", blocking=False)
+    return Check("회귀 검사", True, f"{tag} 테스트 통과", blocking=False)
+
+
 def run_verify(workdir: Path, runner: Runner = default_runner, timeout: int = 300) -> VerifyResult:
     checks: list[Check] = []
     rc, out = runner(["uv", "run", "pytest", "-q"], workdir, timeout)
@@ -93,4 +156,7 @@ def run_verify(workdir: Path, runner: Runner = default_runner, timeout: int = 30
     elif (script := entry_script(workdir)) is not None:  # CLI·데이터 스크립트: 실제로 실행되는지 `--help` 로 확인(N3)
         rc, out = runner(["uv", "run", "python", script.name, "--help"], workdir, 60)
         checks.append(Check("실행 점검", rc == 0, f"{script.name} --help" if rc == 0 else _last_line(out, "Error", "error")))
-    return VerifyResult(all(c.ok for c in checks), checks)
+    reg = regression_check(workdir, runner, timeout)
+    if reg is not None:
+        checks.append(reg)
+    return VerifyResult(all(c.ok for c in checks if c.blocking), checks)

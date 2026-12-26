@@ -14,7 +14,7 @@ def runner_with(results: dict):
 
     def run(cmd, cwd, timeout):
         text = " ".join(cmd)
-        key = "probe" if "probe_deliverable.py" in text else "help" if "--help" in text else "pytest"
+        key = "probe" if "probe_deliverable.py" in text else "help" if "--help" in text else "regress" if ".regress_prev" in text else "pytest"
         calls.append(key)
         return results[key]
 
@@ -63,6 +63,47 @@ class TestVerify:
         for n in ("a.py", "b.py"):  # 진입점이 둘 이상이면 어느 것이 본체인지 알 수 없어 건너뛴다
             (tmp_path / n).write_text("import argparse\n", encoding="utf-8")
         assert [c.name for c in run_verify(tmp_path, runner_with({"pytest": (0, "1 passed")})).checks] == ["pytest"]
+
+    def _released_repo(self, tmp_path, old_tests: str, new_tests: str):
+        """v0.1 이 이미 릴리즈된 작업 폴더: 이전 태그에는 old_tests, 지금 작업 폴더에는 new_tests 가 있다."""
+        ws = tmp_path / "ws"
+        ensure_repo(ws)
+        (ws / "tests").mkdir()
+        (ws / "tests" / "test_a.py").write_text(old_tests, encoding="utf-8")
+        make_release(ws, "r1", "요청", "내용", tmp_path / "log")
+        (ws / "tests" / "test_a.py").write_text(new_tests, encoding="utf-8")
+        return ws
+
+    def test_regression_check_runs_previous_release_tests_and_only_warns(self, tmp_path):
+        # 이전 릴리즈의 테스트를 새 코드에 돌린다. 실패해도 verify 를 막지 않고(의도한 동작 변경일 수 있다) 경고로 남긴다(N7).
+        ws = self._released_repo(tmp_path, "def test_old():\n    assert 1\n", "def test_old():\n    assert 1\n")
+        seen = {}
+
+        def run(cmd, cwd, timeout):
+            if ".regress_prev" in " ".join(cmd):
+                seen["old"] = sorted(p.name for p in (cwd / ".regress_prev" / "tests").iterdir())
+                return 1, "FAILED .regress_prev/tests/test_a.py::test_old - assert 0\n1 failed in 0.1s"
+            return 0, "3 passed"
+
+        res = run_verify(ws, run)
+        assert res.passed and res.checks[-1].name == "회귀 검사" and not res.checks[-1].ok and not res.checks[-1].blocking
+        assert "v0.1" in res.checks[-1].detail and "test_old" in res.checks[-1].detail
+        assert "경고" in res.summary and res.summary.startswith("verify 통과")
+        assert seen["old"] == ["test_a.py"] and not (ws / ".regress_prev").exists()  # 임시 폴더는 남기지 않는다
+        assert res.to_dict()["checks"][-1]["blocking"] is False
+
+    def test_regression_check_passes_and_reports_removed_tests(self, tmp_path):
+        ws = self._released_repo(tmp_path, "def test_old():\n    pass\ndef test_gone():\n    pass\n", "def test_old():\n    pass\n")
+        res = run_verify(ws, lambda cmd, cwd, t: (0, "2 passed"))
+        reg = res.checks[-1]
+        assert reg.name == "회귀 검사" and reg.ok and "test_gone" in reg.detail and "삭제" in reg.detail  # 통과해도 사라진 이전 테스트를 알린다
+
+    def test_no_regression_check_without_a_previous_release(self, tmp_path):
+        ws = tmp_path / "ws"
+        ensure_repo(ws)
+        (ws / "tests").mkdir()
+        (ws / "tests" / "test_a.py").write_text("def test_x():\n    pass\n", encoding="utf-8")
+        assert [c.name for c in run_verify(ws, runner_with({"pytest": (0, "1 passed")})).checks] == ["pytest"]
 
     def test_to_dict(self, tmp_path):
         d = run_verify(tmp_path, runner_with({"pytest": (0, "1 passed")})).to_dict()
