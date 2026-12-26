@@ -73,6 +73,14 @@ class TestRelease:
         log = subprocess.run(["git", "log", "--format=%s"], cwd=ws, capture_output=True, text=True, encoding="utf-8").stdout.split("\n")
         assert log[:2] == ["release v0.1", "run 20261225-100000: 메모 앱을 만들어줘"]  # 코드 커밋과 릴리즈 커밋이 따로다
 
+    def test_relative_archive_dir_still_writes_the_archive(self, tmp_path, monkeypatch):
+        # `run --log-dir` 를 상대 경로로 주면 git 은 작업 폴더에서 실행되므로 아카이브 경로를 절대 경로로 풀어야 한다(E6 에서 발견).
+        ws = self._ws(tmp_path)
+        monkeypatch.chdir(tmp_path)
+        rel = make_release(ws, "r1", "요청", "내용", __import__("pathlib").Path("rel-log") / "release")
+        assert (tmp_path / "rel-log" / "release" / "ws-v0.1.zip").is_file()
+        assert __import__("pathlib").Path(rel["archive"]).is_absolute()
+
     def test_second_release_increments_and_prepends(self, tmp_path):
         ws = self._ws(tmp_path)
         make_release(ws, "r1", "첫 요청", "첫 내용", tmp_path / "log")

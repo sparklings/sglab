@@ -40,6 +40,6 @@ def make_release(wd: Path, run_id: str, request: str, notes: str, archive_dir: P
     commit = head(wd)
     git(wd, "tag", version, commit)
     archive_dir.mkdir(parents=True, exist_ok=True)
-    archive = archive_dir / f"{wd.name}-{version}.zip"
+    archive = (archive_dir / f"{wd.name}-{version}.zip").resolve()  # git 은 작업 폴더에서 실행되므로 절대 경로로 넘긴다
     git(wd, "archive", "--format=zip", f"--prefix={wd.name}-{version}/", "-o", str(archive), version)
     return {"version": version, "tag": version, "commit": commit, "archive": str(archive.resolve()), "changelog": CHANGELOG}
