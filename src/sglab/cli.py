@@ -21,9 +21,10 @@ from .agent import DEFAULT_TIMEOUT_S, AgentConfig
 from .connectivity import check_connection, detect_agents
 from .executor import AgentExecutor, check_workdir, load_replay
 from .explore import DEFAULT_LIMIT, explore
-from .deliverable import GitError, ensure_repo, head, snapshot
+from .deliverable import GitError, dirty_files, ensure_repo, head, snapshot
 from .jobs import ControlConfig, JobManager
 from .preview import PreviewManager
+from . import projects
 from .server import LOOPBACK, make_server, model_unset
 from .release import ReleaseError, cancel_release
 from .runs import RECORD_SCHEMA_VERSION, format_runs, list_runs, plan_prune, prune
@@ -243,6 +244,14 @@ def _cmd_run(args: argparse.Namespace) -> int:
         except GitError as err:
             git_ok, base_commit = False, None
             print(f"경고: 산출물을 git 으로 기록하지 못합니다({err}). 실행은 계속합니다.", file=sys.stderr)
+        if git_ok and resume_dir is None:  # 이전 실행이 남긴 커밋되지 않은 변경은 이번 실행의 에이전트가 기존 파일로 읽는다(D69)
+            try:
+                left = dirty_files(workdir)
+            except GitError:
+                left = []
+            if left:
+                shown = ", ".join(left[:5]) + (f" 외 {len(left) - 5}개" if len(left) > 5 else "")
+                print(f"경고: 작업 폴더에 커밋되지 않은 변경 {len(left)}개가 있습니다(이전 실행의 흔적일 수 있음): {shown}", file=sys.stderr)
         if resume_dir is not None:
             log_dir, replay = resume_dir, load_replay(resume_dir)
         else:
@@ -424,7 +433,13 @@ def _cmd_serve(args: argparse.Namespace) -> int:
                 or (args.max_review_rounds is not None and args.max_review_rounds < 1):
             print("실행 제어를 켤 수 없습니다: --max-cost 는 0 보다 크고 --retries 는 0 이상, --max-verify-failures·--max-review-rounds 는 1 이상이어야 합니다.", file=sys.stderr)
             return 2
-        jobs = JobManager(ControlConfig(factory=args.factory.resolve(), workdir=workdir, log_dir=args.log_dir.resolve(), model=args.model,
+        root = None
+        if projects.is_deliverable(workdir):  # 작업 폴더 자체가 결과물이면 옛 방식(결과물 하나) 그대로
+            print(f"안내: {workdir} 자체가 결과물이라 결과물 하나만 씁니다. 결과물을 여러 개 쓰려면 workspace/<이름>/ 으로 옮기고 다시 시작하세요.", file=sys.stderr)
+        else:
+            workdir.mkdir(parents=True, exist_ok=True)
+            root = workdir
+        jobs = JobManager(ControlConfig(factory=args.factory.resolve(), workdir=workdir, root=root, log_dir=args.log_dir.resolve(), model=args.model,
                                         stage_timeout=args.stage_timeout, max_steps=args.max_steps, max_cost=args.max_cost, retries=args.retries,
                                         max_verify_failures=args.max_verify_failures, max_review_rounds=args.max_review_rounds))
     if not 1 <= args.preview_port <= 65535 or args.preview_port == args.port:

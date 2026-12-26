@@ -48,6 +48,14 @@ def tags(wd: Path, prefix: str = "") -> list[str]:
     return sorted(t for t in git(wd, "tag", "--list").stdout.split() if t.startswith(prefix))
 
 
+def dirty_files(wd: Path) -> list[str]:
+    """커밋되지 않은 변경(추적 안 된 파일 포함)의 경로들. 아직 커밋이 없는 새 결과물이면 빈 목록(처음부터 다 새 파일이다)."""
+    if head(wd) is None:
+        return []
+    out = git(wd, "status", "--porcelain", "-uall").stdout.splitlines()
+    return [ln[3:].strip().strip('"') for ln in out if len(ln) > 3]
+
+
 def commit_all(wd: Path, message: str) -> int | None:
     """바뀐 파일을 모두 커밋한다. 바뀐 것이 없으면 None, 있으면 바뀐 파일 수."""
     git(wd, "add", "-A")

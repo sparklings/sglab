@@ -300,10 +300,34 @@ def _model_warning(model_unset: bool) -> str:
             "<code>sglab serve --control --model ...</code> 나 설정의 활성 프로필에 모델을 정하세요.</p>")
 
 
-def _new_request_form(token: str, workdir: str, model_unset: bool = False) -> str:
+def _project_panel(view: dict | None, control: bool, token: str) -> str:
+    """결과물(프로젝트) 고르기·만들기(D69). 목록을 쓰지 않는 모드면 아무것도 그리지 않는다."""
+    if not view or not view.get("enabled"):
+        return ""
+    cur, items = view.get("current"), view.get("projects") or []
+    rows = "".join(
+        f'<tr class="{"cur" if p["name"] == cur else ""}"><td>{"▶ " if p["name"] == cur else ""}{esc(p["name"])}</td><td>{esc(p.get("release") or "릴리즈 없음")}</td>'
+        f'<td>' + (f'<span class="warn">커밋되지 않은 변경 {esc(p["leftovers"])}개(이전 실행의 흔적일 수 있음)</span>' if p.get("leftovers") else "–") + "</td>"
+        + (f'<td><form method="post" action="/ui/projects/select" class="inline"><input type="hidden" name="token" value="{esc(token)}">'
+           f'<input type="hidden" name="name" value="{esc(p["name"])}"><button type="submit" class="sec">고르기</button></form></td>' if control and p["name"] != cur else "<td></td>")
+        + "</tr>" for p in items
+    )
+    table = f"<table><tr><th>결과물</th><th>최신 릴리즈</th><th>상태</th><th></th></tr>{rows}</table>" if items else '<p class="mut">아직 결과물이 없습니다.</p>'
+    create = ""
+    if control:
+        create = (f'<form method="post" action="/ui/projects/create" class="inline"><input type="hidden" name="token" value="{esc(token)}">'
+                  '<input type="text" name="name" maxlength="40" pattern="[a-z0-9][a-z0-9_-]*" required placeholder="새 결과물 이름(예: blog)"> <button type="submit">만들기</button></form>')
+    return f'<h2>결과물</h2><div class="panel">{table}{create}<p class="mut">결과물마다 폴더(workspace/&lt;이름&gt;)·git·릴리즈가 따로 있고, 에이전트는 요청한 결과물 폴더 안에서만 일합니다.</p></div>'
+
+
+def _new_request_form(token: str, workdir: str, model_unset: bool = False, projects: dict | None = None) -> str:
+    enabled = bool(projects and projects.get("enabled"))
+    if enabled and not projects.get("current"):
+        return '<h2>새 요청</h2><div class="panel"><p class="warn">먼저 결과물을 만드세요(위 "결과물" 에서 이름을 정해 만들기).</p></div>'
+    project = f'<input type="hidden" name="project" value="{esc(projects["current"])}">' if enabled else ""
     return (
         '<h2>새 요청</h2><div class="panel"><form method="post" action="/ui/run">'
-        f'<input type="hidden" name="token" value="{esc(token)}">'
+        f'<input type="hidden" name="token" value="{esc(token)}">{project}'
         '<textarea name="request" data-key="request" rows="3" maxlength="4000" required placeholder="예: 목록 화면 맨 위에 전체 항목 개수를 표시해줘"></textarea>'
         '<p class="warn">에이전트가 <b>사용자 계정 권한</b>으로 작업 폴더에서 실행되며 비용이 듭니다(격리 없음). '
         f"작업 폴더: {esc(workdir)}</p>"
@@ -393,7 +417,7 @@ def _runs_table(runs: list[dict]) -> str:
         width = max(1, round(float(r.get("cost") or 0) / top * 100))
         extra = " · ".join(x for x in (r.get("release"), r.get("tag")) if x)
         rows.append(
-            f'<tr><td><a href="/runs/{esc(r["id"])}">{esc(r["id"])}</a><div class="path">{esc(r["request"][:60])}</div></td>'
+            f'<tr><td><a href="/runs/{esc(r["id"])}">{esc(r["id"])}</a><div class="path">{esc(r.get("project") or "")}{" · " if r.get("project") else ""}{esc(r["request"][:60])}</div></td>'
             f'<td>{badge(r["status"], r.get("running", False))}' + (f'<div class="path">지금: {esc(r["current"])}</div>' if r.get("current") else "") + "</td>"
             f'<td class="num">{money(r.get("cost"))}<div class="bar" style="width:{width}%"></div></td>'
             f'<td class="num">{esc(r.get("calls"))}</td><td class="num">{esc(r.get("loops"))}</td>'
@@ -419,12 +443,12 @@ def _releases_table(releases: list[dict], control: bool = False, token: str = ""
     if not releases:
         return '<p class="mut">릴리즈가 없습니다.</p>'
     rows = "".join(
-        f'<tr class="{"canceled" if r.get("state") == "canceled" else ""}"><td>{esc(r["version"])}</td><td><a href="/runs/{esc(r["runId"])}">{esc(r["runId"])}</a></td>'
+        f'<tr class="{"canceled" if r.get("state") == "canceled" else ""}"><td>{esc(r.get("project") or "–")}</td><td>{esc(r["version"])}</td><td><a href="/runs/{esc(r["runId"])}">{esc(r["runId"])}</a></td>'
         f'<td>{esc(_RELEASE_STATES.get(r.get("state", ""), ""))}'
         + (_release_cancel_form(token, str(r["version"])) if control and r.get("state") == "latest" else "") + "</td>"
         f'<td class="path">{esc(str(r.get("commit") or "")[:8])}</td><td class="path">{esc(r.get("archive"))}</td></tr>' for r in releases
     )
-    return f"<table><tr><th>버전</th><th>실행</th><th>상태</th><th>커밋</th><th>아카이브</th></tr>{rows}</table>"
+    return f"<table><tr><th>결과물</th><th>버전</th><th>실행</th><th>상태</th><th>커밋</th><th>아카이브</th></tr>{rows}</table>"
 
 
 def _cancel_form(token: str, run_id: str, label: str = "취소") -> str:
@@ -498,11 +522,12 @@ def _preview_section(preview: dict | None, control: bool, token: str) -> str:
 
 
 def dashboard(runs: list[dict], gates: list[dict], releases: list[dict], *, control: bool, token: str, workdir: str = "", msg: str | None = None,
-              queue: list[dict] | None = None, preview: dict | None = None, model_unset: bool = False) -> str:
+              queue: list[dict] | None = None, preview: dict | None = None, model_unset: bool = False,
+              projects: dict | None = None) -> str:
     busy = any(r.get("running") for r in runs) or bool(queue) or (preview or {}).get("state") == "starting"
     body = (
         _header(control) + "<main>" + _flash(msg) + _alerts_banner(runs) + _stats(runs, releases) + _metrics_section(runs)
-        + (_new_request_form(token, workdir, model_unset) if control else '<p class="mut">읽기 전용입니다. 웹에서 실행하려면 <code>sglab serve --control</code> 로 시작하세요.</p>')
+        + (_project_panel(projects, control, token) + _new_request_form(token, workdir, model_unset, projects) if control else '<p class="mut">읽기 전용입니다. 웹에서 실행하려면 <code>sglab serve --control</code> 로 시작하세요.</p>')
         + _preview_section(preview, control, token) + _gates_section(gates, control, token) + _queue_section(queue or [], control, token) + "<h2>실행</h2>" + _runs_table(runs) + "<h2>릴리즈</h2>" + _releases_table(releases, control, token) + "</main>"
     )
     return page("sglab 대시보드", body, refresh=4 if busy else None)

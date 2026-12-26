@@ -43,6 +43,7 @@ class RunSummary:
     overshoot: float = 0.0
     message: str = ""
     schema_version: int = 0
+    project: str = ""  # 일한 결과물 폴더 이름(기록 meta 의 workdir 마지막 이름, D69). 옛 기록은 workspace
     models: list[dict] = field(default_factory=list)  # 실제로 쓴 모델과 비용(D67), 비용 큰 순. 모델을 안 정했을 때 기본 모델이 무엇이었는지 보인다
 
     def to_dict(self) -> dict:
@@ -121,7 +122,8 @@ def _models_used(logs: list[tuple[str, str, dict]]) -> list[dict]:
 def summarize_run(d: Path) -> RunSummary:
     meta, result = _read_json(d / "meta.json"), _read_json(d / "run.json")
     s = RunSummary(id=d.name, log_dir=str(d.resolve()), request=str(meta.get("request", "")),
-                   started_at=str(meta.get("startedAt", "")), model=str(meta.get("model") or ""))
+                   started_at=str(meta.get("startedAt", "")), model=str(meta.get("model") or ""),
+                   project=Path(str(meta["workdir"])).name if meta.get("workdir") else "")
     logs = [(stage, kind, _read_json(p)) for _, stage, kind, p in _log_files(d)]
     s.models = _models_used(logs)
     called = [(stage, kind, data) for stage, kind, data in logs if kind in ("work", "decide") and not data.get("error")]

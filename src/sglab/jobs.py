@@ -20,6 +20,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Protocol
 
+from . import projects
+
 MAX_REQUEST = 4000
 MAX_ANSWER = 2000
 MAX_QUEUE = 20
@@ -53,6 +55,7 @@ class ControlConfig:
     retries: int = 0
     max_verify_failures: int | None = None
     max_review_rounds: int | None = None
+    root: Path | None = None  # 결과물들이 들어 있는 폴더(D69). 있으면 `workdir` 는 지금 고른 결과물 폴더를 따라간다. 없으면 옛 단일 작업 폴더 방식
 
 
 def launch(cmd: list[str], run_dir: Path) -> subprocess.Popen:
@@ -144,7 +147,69 @@ class JobManager:
         self._procs: dict[str, Proc] = {}
         self._lock = threading.RLock()  # pump 스레드와 요청 처리 스레드가 함께 쓴다
         self._queue: list[dict] = self._load_queue()
+        self.current_project: str | None = None
+        if config.root is not None:
+            self._init_project()
         self._reconcile()
+
+    # ---- 결과물(프로젝트, D69) ----
+    @property
+    def projects_enabled(self) -> bool:
+        return self.config.root is not None
+
+    def _init_project(self) -> None:
+        root = self.config.root
+        names = projects.list_projects(root)
+        saved = projects.read_current(self.config.log_dir)
+        self._set_current(saved if saved in names else (names[0] if names else None))
+
+    def _set_current(self, name: str | None) -> None:
+        self.current_project = name
+        self.config.workdir = projects.project_dir(self.config.root, name) if name else self.config.root
+        if name:
+            projects.write_current(self.config.log_dir, name)
+
+    def project_list(self) -> list[dict]:
+        return [projects.info(self.config.root, n) for n in projects.list_projects(self.config.root)] if self.projects_enabled else []
+
+    def select_project(self, name: str) -> None:
+        if not self.projects_enabled:
+            raise JobError("결과물 목록을 쓰지 않는 모드입니다.")
+        with self._lock:
+            try:
+                self._set_current(name.strip())
+            except projects.ProjectError as err:
+                raise JobError(str(err)) from err
+
+    def create_project(self, name: str) -> None:
+        if not self.projects_enabled:
+            raise JobError("결과물 목록을 쓰지 않는 모드입니다.")
+        with self._lock:
+            try:
+                projects.create(self.config.root, name.strip())
+                self._set_current(name.strip())
+            except projects.ProjectError as err:
+                raise JobError(str(err)) from err
+
+    def _workdir_for(self, project: str | None) -> Path:
+        """이 요청이 일할 결과물 폴더. 목록을 쓰지 않으면 시작할 때 정한 작업 폴더 그대로."""
+        if not self.projects_enabled:
+            return self.config.workdir
+        name = (project or "").strip() or self.current_project
+        if not name:
+            raise JobError("먼저 결과물을 만들거나 고르세요(예: blog).")
+        try:
+            return projects.project_dir(self.config.root, name)
+        except projects.ProjectError as err:
+            raise JobError(str(err)) from err
+
+    def _run_workdir(self, run_id: str) -> Path:
+        """실행이 일한 결과물 폴더(기록의 meta). 없으면 지금 보는 결과물."""
+        try:
+            wd = json.loads((self.config.log_dir / run_id / "meta.json").read_text(encoding="utf-8")).get("workdir")
+        except (OSError, ValueError, AttributeError):
+            wd = None
+        return Path(wd) if wd else self.config.workdir
 
     # ---- 상태 ----
     def running_ids(self) -> set[str]:
@@ -221,17 +286,18 @@ class JobManager:
                                                 encoding="utf-8", newline="\n")
 
     # ---- 동작 ----
-    def start(self, request: str) -> str:
+    def start(self, request: str, project: str | None = None) -> str:
         request = request.strip()
         if not request:
             raise JobError("요청이 비어 있습니다.")
         if len(request) > MAX_REQUEST:
             raise JobError(f"요청이 너무 깁니다({MAX_REQUEST}자 이하).")
         with self._lock:
+            workdir = self._workdir_for(project)
             self._ensure_room()
             run_id = self._new_id()
             (self.config.log_dir / run_id).mkdir(parents=True)  # 이름을 선점한다. 시작 실패 사유(progress.log)도 여기에 남는다
-            self._submit(run_id, "start", self._base("run", run_id) + ["--request", request, "--run-id", run_id], request=request)
+            self._submit(run_id, "start", self._base("run", run_id, workdir=workdir) + ["--request", request, "--run-id", run_id], request=request)
             return run_id
 
     def answer_gate(self, run_id: str, answer: str) -> None:
@@ -259,13 +325,14 @@ class JobManager:
             raise JobError("이 실행은 게이트 응답을 기다리고 있지 않습니다.")
         return run_dir, pending
 
-    def _plan_path(self, name: str) -> Path | None:
+    def _plan_path(self, name: str, workdir: Path | None = None) -> Path | None:
         """작업 폴더 루트의 고정된 파일 하나만. 링크이거나 작업 폴더 밖이면 쓰지 않는다."""
-        path = self.config.workdir / name
+        base = workdir or self.config.workdir
+        path = base / name
         try:
             if path.is_symlink() or not path.is_file():
                 return None
-            path.resolve().relative_to(self.config.workdir.resolve())
+            path.resolve().relative_to(base.resolve())
         except (OSError, ValueError):
             return None
         return path
@@ -278,7 +345,7 @@ class JobManager:
             except JobError:
                 return None
             name = PLAN_FILES.get(str(pending.get("stage")))
-            path = self._plan_path(name) if name else None
+            path = self._plan_path(name, self._run_workdir(run_id)) if name else None
             if path is None:
                 return None
             try:
@@ -297,7 +364,7 @@ class JobManager:
                 raise JobError("이 게이트에서는 계획 문서를 고칠 수 없습니다.")
             self._ensure_not_busy(run_id)
             self._ensure_room()
-            path = self._plan_path(name)
+            path = self._plan_path(name, self._run_workdir(run_id))
             if path is None:
                 raise JobError(f"작업 폴더에 {name} 가 없거나 안전하지 않은 파일입니다.")
             text = content.replace("\r\n", "\n").replace("\r", "\n")
@@ -405,7 +472,7 @@ class JobManager:
             return {}
         return data if isinstance(data, dict) else {}
 
-    def _base(self, mode: str, run_id: str, run_dir: Path | None = None) -> list[str]:
+    def _base(self, mode: str, run_id: str, run_dir: Path | None = None, workdir: Path | None = None) -> list[str]:
         c = self.config
         cmd = [sys.executable, "-m", "sglab", "run", str(c.factory), "--yes", "--format", "json", "--max-steps", str(c.max_steps)]
         for flag, value in (("--max-cost", c.max_cost), ("--retries", c.retries or None), ("--max-verify-failures", c.max_verify_failures), ("--max-review-rounds", c.max_review_rounds)):
@@ -414,7 +481,7 @@ class JobManager:
         if mode == "resume":
             cmd += ["--resume", str(run_dir)]
         else:
-            cmd += ["--workdir", str(c.workdir), "--log-dir", str(c.log_dir)]
+            cmd += ["--workdir", str(workdir or c.workdir), "--log-dir", str(c.log_dir)]
             if c.model:
                 cmd += ["--model", c.model]
             if c.stage_timeout:

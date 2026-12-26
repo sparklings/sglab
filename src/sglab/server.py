@@ -81,7 +81,7 @@ def _releases(log_dir: Path, workdir: Path | None = None) -> list[dict]:
         for step in _read_json(Path(r.log_dir) / "run.json").get("steps", []):
             data = (step.get("run") or {}).get("data") if isinstance(step, dict) else None
             if isinstance(data, dict) and data.get("version"):
-                item = {"version": data["version"], "runId": r.id, "commit": data.get("commit"), "archive": data.get("archive"),
+                item = {**({"project": Path(str(meta_wd)).name} if meta_wd else {}), "version": data["version"], "runId": r.id, "commit": data.get("commit"), "archive": data.get("archive"),
                         "state": _release_state(str(data["version"]), data.get("commit"), tag_map, latest) if mine else ""}
                 out.append(item)
     return out
@@ -127,6 +127,13 @@ def _listing(log_dir: Path, jobs: JobManager | None, limit: int | None = None) -
             item["current"] = compute_flow(Path(r.log_dir), running=item["running"])["current"]
         out.append(item)
     return out
+
+
+def _projects_view(jobs: JobManager | None) -> dict:
+    """결과물 목록 화면·API 용(D69). 목록을 쓰지 않는 모드(옛 단일 작업 폴더)면 enabled 가 false."""
+    if jobs is None or not jobs.projects_enabled:
+        return {"enabled": False, "current": None, "projects": []}
+    return {"enabled": True, "current": jobs.current_project, "projects": jobs.project_list()}
 
 
 def model_unset(jobs: JobManager | None) -> bool:
@@ -185,6 +192,8 @@ def route(log_dir: Path, target: str, jobs: JobManager | None = None, preview: P
         if limit is not None and limit < 1:
             return 400, {"error": "limit 은 1 이상이어야 합니다"}
         return 200, _listing(log_dir, jobs, limit)
+    if rest == ["projects"]:
+        return 200, _projects_view(jobs)
     if rest == ["preview"]:
         return 200, preview.status() if preview else {"state": "unsupported", "message": "미리보기가 설정되지 않았습니다."}
     if rest == ["settings"]:
@@ -280,7 +289,8 @@ def make_server(log_dir: Path, host: str = "127.0.0.1", port: int = 3944, *, job
             if parts.path == "/":
                 runs = _listing(log_dir, jobs)
                 return self._html(200, ui.dashboard(runs, _gates(log_dir, jobs), _releases(log_dir, jobs.config.workdir if jobs else None), queue=jobs.queue_info() if jobs else [], control=control, token=secret if control else "",
-                                                    workdir=workdir, msg=msg, preview=preview.status() if preview else None, model_unset=model_unset(jobs)))
+                                                    workdir=workdir, msg=msg, preview=preview.status() if preview else None, model_unset=model_unset(jobs),
+                                                    projects=_projects_view(jobs) if jobs else None))
             if len(segs) == 2 and segs[0] == "runs":
                 detail = _detail(log_dir, segs[1], jobs)
                 if detail is not None:
@@ -374,6 +384,16 @@ def make_server(log_dir: Path, host: str = "127.0.0.1", port: int = 3944, *, job
                     if segs[0] == "api":
                         return self._json(200, out)
                     return self._see_other(_redirect_target(None, f"릴리즈 {out['version']} 을 취소했습니다(태그는 {out['tag']} 로 옮겼고 되돌림 커밋을 남겼습니다)."))
+                if len(segs) == 3 and segs[0] in ("api", "ui") and segs[1] == "projects" and segs[2] in ("select", "create"):  # 결과물 고르기·만들기(D69)
+                    if preview is not None and preview.status().get("state") in ("running", "starting"):
+                        raise JobError("결과물 서버가 켜져 있습니다. 먼저 끝낸 뒤 결과물을 바꾸세요.")
+                    name = str(data.get("name", ""))
+                    jobs.select_project(name) if segs[2] == "select" else jobs.create_project(name)
+                    if preview is not None:
+                        preview.workdir = jobs.config.workdir
+                    if segs[0] == "api":
+                        return self._json(200, _projects_view(jobs))
+                    return self._see_other(_redirect_target(None, f"결과물 {name.strip()} 을 {'고릅니다' if segs[2] == 'select' else '만들고 고릅니다'}."))
                 if len(segs) == 3 and segs[0] in ("api", "ui") and segs[1] == "preview" and segs[2] == "run":  # CLI 결과물 한 번 실행(D63)
                     if preview is None:
                         raise JobError("미리보기가 설정되지 않았습니다.")
@@ -389,7 +409,7 @@ def make_server(log_dir: Path, host: str = "127.0.0.1", port: int = 3944, *, job
                 if len(segs) == 3 and segs[:2] == ["ui", "settings"] and segs[2] in ("save", "use", "delete", "test"):
                     return self._settings_action(segs[2], data)
                 if segs == ["api", "runs"] or segs == ["ui", "run"]:
-                    run_id = jobs.start(str(data.get("request", "")))
+                    run_id = jobs.start(str(data.get("request", "")), project=str(data.get("project") or "") or None)
                     queued = any(q["runId"] == run_id for q in jobs.queue_info())
                     return self._json(201, {"id": run_id, "queued": queued}) if segs[0] == "api" else self._see_other(_redirect_target(run_id, None))
                 if len(segs) == 4 and segs[0] in ("api", "ui") and segs[1] in ("runs",) and segs[3] in ("gate", "resume", "cancel", "plan"):
