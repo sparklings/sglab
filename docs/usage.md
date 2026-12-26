@@ -113,7 +113,7 @@ uv run sglab run <팩토리 루트> (--request "<요청>" | --request-file <파�
 ```
 
 요청 하나를 blueprint 끝까지 **실제 에이전트(Claude Code CLI)** 로 실행한다. **비용이 들고, 격리가 없어 사용자 계정 권한으로 돈다.**
-규칙은 [decisions.md](decisions.md) 의 D26~D52 이다.
+규칙은 [decisions.md](decisions.md) 의 D26~D53 이다.
 
 | 인자·옵션 | 뜻 |
 |---|---|
@@ -177,7 +177,17 @@ uv run sglab run factory --request "..." --profile freellm
 - 웹 화면은 `/settings`(프로필 표, 추가·수정·사용·삭제, 연결 시험). 변경은 `serve --control` 에서만 된다.
 - `--cost-mode free` 는 무료 모델용이다. claude 가 보고하는 정가 환산 금액은 청구되지 않으므로 금액을 0 으로 기록하고 참고값(`listCostUsd`)으로만 남긴다.
 - 주소를 쓰는 프로필은 프롬프트와 작업 폴더의 내용이 그 서버로 전송된다. 실행 확인 문구에 목적지가 나온다.
-- 이어하기는 처음 실행의 프로필을 쓴다. 지금 sglab 이 실행할 수 있는 백엔드는 `claude` 뿐이다(opencode 등은 감지만 한다).
+- 이어하기는 처음 실행의 프로필을 쓴다. 실행할 수 있는 백엔드는 `claude` 와 `opencode` 이다(gemini 등은 감지만 한다).
+- **opencode 로 돌리기(D53):**
+  ```powershell
+  # 호환 서버를 직접 제공자로 쓴다(사용자 전역 opencode 설정과 격리). 모델은 서버의 모델 id
+  uv run sglab settings set oc-free --backend opencode --model auto `
+    --base-url http://127.0.0.1:31415/v1 --api-key-env FREELLMAPI_KEY --cost-mode free
+  # 이미 opencode 에 설정해 둔 제공자·모델을 그대로 쓴다(`제공자/모델`)
+  uv run sglab settings set oc-mine --backend opencode --model freellmapi/auto --cost-mode free
+  uv run sglab run factory --request "..." --profile oc-free
+  ```
+  권한은 sglab 이 건다(작업 폴더 밖 접근·허용 목록 밖 셸 명령 차단). 원격 opencode 서버(`--server`)는 지원하지 않는다.
 
 ## runs: 실행 기록 요약
 

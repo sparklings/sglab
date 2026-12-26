@@ -5,6 +5,7 @@
 ## [Unreleased]
 
 ### Added
+- opencode 백엔드(E4): 프로필의 `--backend opencode` 로 stage 를 opencode 에 맡긴다. 권한은 opencode 권한 규칙(전체 거부 후 역할별 허용)으로 걸어 작업 폴더 밖 접근과 허용 목록 밖 셸 명령을 막고(실측 확인), 설정은 호출마다 환경 변수로 격리한다. 호환 서버(FreeLLMAPI 등)를 직접 제공자로 정의하거나(키는 환경 변수 이름으로만) 사용자의 opencode 설정·모델을 쓴다. 구조화 응답은 JSON 블록 파싱 + 한 번 보정 요청. 모델 이름에서 셸 메타문자를 거절한다. 원격 `--server` 는 지원하지 않는다. 결정 D53.
 - 환경설정(E3): 에이전트 프로필(백엔드·모델·호환 서버 주소·키 환경 변수 **이름**·비용 처리)을 `.sglab/settings.json` 에 두고, `sglab settings list|detect|test|use|set|remove` 와 `run --profile`, 웹 `/settings`(프로필 표·추가/수정·사용·삭제·연결 시험·이 PC 의 코딩 에이전트)로 다룬다. Claude Code 를 FreeLLMAPI 같은 호환 서버에 붙이는 것은 프로필만으로 된다. 키 값은 어디에도 저장·표시하지 않고, 이어하기는 처음 프로필을 쓴다. 연결 시험은 모델 수와 월 사용량을 보이며 서버가 상한을 주지 않으면 잔여량은 "알 수 없음"이다. 결정 D52.
 - 백엔드 분기(E2): `AgentConfig` 에 `backend`·`env`·`cost_mode`·`profile`. `backends.call_backend` 가 이름으로 호출 함수를 고르고(지금은 `claude`), 설정의 환경 변수 값은 자식 프로세스에만 넘긴다. 무료 모델(`cost_mode=free`)은 금액 0·`costBasis: free` 로 기록하고 정가 환산 추정은 `listCostUsd` 로만 남긴다(비용 상한에 가상 금액을 세지 않는다). 호출 기록에 `backend`·`profile`. 결정 D51.
 - 사용량·활동 기록(U4+E1): 호출 기록에 토큰 종류별(입력·출력·캐시 읽기/쓰기·사고)·모델별 사용량과 금액의 성격(`costBasis`: 정가 환산 추정/실비 등)을 남기고, `stream-json` 으로 사고·도구 호출·도구 결과 활동을 `trace` 로 남긴다. 실행 화면에 "토큰 사용량"·"호출 기록" 표, 호출 상세 화면 `/runs/<id>/calls/<파일>`. 호환 프록시·무료 모델에서 claude 가 보고하는 금액은 정가 환산 추정이라 화면에 그렇게 표시한다. 결정 D49, D50.

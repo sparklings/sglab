@@ -87,6 +87,8 @@ class AgentConfig:
     env: dict[str, str] = field(default_factory=dict, repr=False)
     cost_mode: str = "reported"  # reported=claude 가 보고한 금액 그대로 / free=무료 모델(금액 0, 정가 환산은 listCostUsd 로만 보존)
     profile: str = ""  # 설정 프로필 이름(기록용)
+    base_url: str | None = None  # 호환 서버 주소(비밀이 아니다). opencode 백엔드가 제공자 정의에 쓴다(claude 는 env 로 받는다)
+    state_dir: Path | None = None  # opencode 의 설정·데이터 폴더(기본 .sglab/opencode)
 
 
 @dataclass

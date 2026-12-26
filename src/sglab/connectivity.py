@@ -19,7 +19,7 @@ from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 
 from .backends import BACKENDS
-from .settings import Profile
+from .settings import Profile, openai_base
 
 KNOWN_AGENTS: dict[str, tuple[str, ...]] = {n: (n,) for n in ("claude", "opencode", "gemini", "codex", "aider")}
 _MAX_BODY = 4_000_000
@@ -59,11 +59,6 @@ def detect_agents_cached(ttl: float = 60.0) -> list[dict]:
         if time.monotonic() - _cache["at"] > ttl or not _cache["value"]:
             _cache["value"], _cache["at"] = detect_agents(), time.monotonic()
         return list(_cache["value"])
-
-
-def openai_base(base_url: str) -> str:
-    root = base_url.rstrip("/")
-    return root if root.endswith("/v1") else root + "/v1"
 
 
 def _get(url: str, key: str, timeout: float) -> tuple[int, object]:

@@ -62,7 +62,7 @@ def test_api_settings_never_contains_key_value(ro, monkeypatch):
     data = json.loads(body)
     assert code == 200 and SECRET not in body
     p = next(x for x in data["profiles"] if x["name"] == "freellm")
-    assert p["apiKeyEnv"] == "WEB_TEST_KEY" and p["keyEnvSet"] is True and data["backends"] == ["claude"]
+    assert p["apiKeyEnv"] == "WEB_TEST_KEY" and p["keyEnvSet"] is True and data["backends"] == ["claude", "opencode"]
     assert json.loads(ro.request("GET", "/api/agents")[2])[0]["name"] == "claude"
 
 

@@ -101,10 +101,10 @@ def _cmd_explore(args: argparse.Namespace) -> int:
     return 0 if result.ok else 1
 
 
-def _agent_command() -> tuple[str, ...]:
+def _agent_command(backend: str = "claude") -> tuple[str, ...]:
     """에이전트 실행 명령. 테스트에서는 환경 변수 SGLAB_AGENT_COMMAND(JSON 목록)로 가짜 에이전트로 바꾼다."""
     raw = os.environ.get("SGLAB_AGENT_COMMAND")
-    return tuple(str(x) for x in json.loads(raw)) if raw else ("claude",)
+    return tuple(str(x) for x in json.loads(raw)) if raw else (backend,)
 
 
 def _select_profile(args: argparse.Namespace, meta: dict) -> tuple[Profile, object]:
@@ -226,8 +226,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
             print("경고: 팩토리 정의가 중단 이후 바뀌었습니다. 기록된 stage 결과는 이전 정의로 만든 것이며, "
                   "경로가 어긋나면 resume-mismatch 로 멈춥니다.", file=sys.stderr)
         config = AgentConfig(
-            workdir=workdir, command=_agent_command(), permission_mode=permission_mode, timeout_s=stage_timeout, model=model,
-            backend=resolved.backend, env=resolved.env, cost_mode=resolved.cost_mode, profile=resolved.profile,
+            workdir=workdir, command=_agent_command(resolved.backend), permission_mode=permission_mode, timeout_s=stage_timeout, model=model,
+            backend=resolved.backend, env=resolved.env, cost_mode=resolved.cost_mode, profile=resolved.profile, base_url=resolved.base_url,
         )
         if not _confirm_run(args, config, resume_dir, limits, profile):
             print("취소했습니다.", file=sys.stderr)

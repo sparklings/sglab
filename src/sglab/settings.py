@@ -24,6 +24,7 @@ SETTINGS_ENV = "SGLAB_SETTINGS"
 DEFAULT_NAME = "default"
 COST_MODES = ("reported", "free")
 _NAME = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
+_MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,99}$")  # .cmd 셸 스크립트로 실행될 수 있어 셸 메타문자를 허용하지 않는다
 _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 
 
@@ -104,8 +105,12 @@ def validate_profile(p: Profile) -> list[str]:
         errs.append(f"알 수 없는 백엔드입니다: {p.backend!r} (가능: {', '.join(sorted(BACKENDS))})")
     if p.cost_mode not in COST_MODES:
         errs.append(f"비용 처리는 {' / '.join(COST_MODES)} 중 하나여야 합니다.")
-    if p.model is not None and (len(p.model) > 100 or not p.model.strip() or any(c.isspace() for c in p.model)):
-        errs.append("모델 이름은 공백 없는 100자 이하여야 합니다.")
+    if p.model is not None and not _MODEL.match(p.model):
+        errs.append("모델 이름은 영문·숫자와 `. _ : / @ + -` 만 쓴 100자 이하여야 합니다.")
+    if p.backend == "opencode" and p.model is None:
+        errs.append("opencode 는 모델이 필요합니다(주소가 없으면 `제공자/모델`, 있으면 모델 id).")
+    if p.backend == "opencode" and p.base_url is None and p.model is not None and "/" not in p.model:
+        errs.append("주소 없이 opencode 를 쓰려면 모델을 `제공자/모델` 형식으로 적어야 합니다(예: freellmapi/auto).")
     if p.api_key_env is not None and not _ENV_NAME.match(p.api_key_env):
         errs.append("키 칸에는 환경 변수 이름(예: FREELLMAPI_KEY)을 적어야 합니다. 키 값을 붙여 넣지 마세요.")
     if p.base_url is not None:
@@ -142,6 +147,11 @@ def remove(settings: Settings, name: str) -> None:
         settings.active = DEFAULT_NAME
 
 
+def openai_base(base_url: str) -> str:
+    root = base_url.rstrip("/")
+    return root if root.endswith("/v1") else root + "/v1"
+
+
 def claude_root(base_url: str) -> str:
     """Claude Code 는 `/v1/messages` 를 스스로 붙이므로 OpenAI 호환 주소(`.../v1`)의 끝 `/v1` 은 뗀다."""
     root = base_url.rstrip("/")
@@ -158,17 +168,24 @@ class Resolved:
     cost_mode: str
     env: dict[str, str] = field(default_factory=dict, repr=False)
     endpoint: str | None = None
+    base_url: str | None = None  # opencode 가 제공자 정의에 쓰는 OpenAI 호환 주소(`.../v1`)
 
 
 def resolve(profile: Profile, environ: Mapping[str, str]) -> Resolved:
     env: dict[str, str] = {}
+    base_url = None
     if profile.base_url:
         assert profile.api_key_env, "validate_profile 이 막는다"
         value = environ.get(profile.api_key_env)
         if not value:
             raise SettingsError(f"프로필 '{profile.name}' 의 키 환경 변수 {profile.api_key_env} 가 설정되어 있지 않습니다(서버·터미널을 연 뒤에 설정했다면 다시 시작하세요).")
-        env = {"ANTHROPIC_BASE_URL": claude_root(profile.base_url), "ANTHROPIC_AUTH_TOKEN": value}
-    return Resolved(profile=profile.name, backend=profile.backend, model=profile.model, cost_mode=profile.cost_mode, env=env, endpoint=profile.base_url)
+        if profile.backend == "opencode":  # opencode: sglab 전용 제공자를 정의하고 키는 고정 이름의 환경 변수로 넘긴다
+            env = {"SGLAB_OPENCODE_API_KEY": value}
+            base_url = openai_base(profile.base_url)
+        else:
+            env = {"ANTHROPIC_BASE_URL": claude_root(profile.base_url), "ANTHROPIC_AUTH_TOKEN": value}
+    return Resolved(profile=profile.name, backend=profile.backend, model=profile.model, cost_mode=profile.cost_mode, env=env,
+                    endpoint=profile.base_url, base_url=base_url)
 
 
 def describe(p: Profile) -> str:

@@ -111,3 +111,49 @@ def condense_trace(events: list[dict]) -> list[dict]:
     if omitted:
         out.append({"kind": "note", "text": f"이벤트 {omitted}개 생략(상한 {MAX_EVENTS}개)"})
     return out
+
+
+def opencode_trace(events: list[dict]) -> list[dict]:
+    """`opencode run --format json` 이벤트(text, tool_use, reasoning 등)를 `condense_trace` 와 같은 모양으로 줄인다(D53)."""
+    out: list[dict] = []
+    for ev in events:
+        part = ev.get("part") if isinstance(ev.get("part"), dict) else {}
+        kind = ev.get("type")
+        if kind == "text" and part.get("text"):
+            out.append({"kind": "text", "text": _cut(str(part["text"]), _LIMIT["text"])})
+        elif kind in ("reasoning", "thinking") and part.get("text"):
+            out.append({"kind": "thinking", "text": _cut(str(part["text"]), _LIMIT["thinking"])})
+        elif kind == "tool_use":
+            st = part.get("state") if isinstance(part.get("state"), dict) else {}
+            pid = str(part.get("partID") or part.get("id") or "")
+            out.append({"kind": "tool", "id": pid, "name": str(part.get("tool", "?")),
+                        "input": _cut(json.dumps(st.get("input"), ensure_ascii=False), _LIMIT["tool"])})
+            failed = st.get("status") == "error"
+            body = st.get("error") if failed and st.get("error") else st.get("output")
+            out.append({"kind": "result", "id": pid, "error": failed, "text": _cut(_tool_result_text(body), _LIMIT["result"])})
+        if len(out) >= MAX_EVENTS:
+            out = out[:MAX_EVENTS]
+            out.append({"kind": "note", "text": f"이벤트가 많아 {MAX_EVENTS}개까지만 남겼습니다"})
+            break
+    return out
+
+
+def opencode_usage(events: list[dict]) -> tuple[dict, float, int, str]:
+    """step_finish 이벤트의 토큰·금액을 합친다. (usage, cost, 단계 수, 마지막 종료 사유)."""
+    usage = normalize_usage(None)
+    cost, steps, reason = 0.0, 0, ""
+    for ev in events:
+        part = ev.get("part") if isinstance(ev.get("part"), dict) else {}
+        if ev.get("type") != "step_finish":
+            continue
+        steps += 1
+        reason = str(part.get("reason") or reason)
+        cost += float(part.get("cost") or 0.0)
+        t = part.get("tokens") if isinstance(part.get("tokens"), dict) else {}
+        cache = t.get("cache") if isinstance(t.get("cache"), dict) else {}
+        usage["inputTokens"] += _int(t.get("input"))
+        usage["outputTokens"] += _int(t.get("output"))
+        usage["thinkingTokens"] += _int(t.get("reasoning"))
+        usage["cacheReadTokens"] += _int(cache.get("read"))
+        usage["cacheCreationTokens"] += _int(cache.get("write"))
+    return usage, cost, steps, reason
