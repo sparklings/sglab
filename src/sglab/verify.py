@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Callable
 
 from .deliverable import GitError, git, tags
+from .release import latest_version
 
 PROBE_SCRIPT = Path(__file__).with_name("probe_deliverable.py")
 Runner = Callable[[list[str], Path, int], tuple[int, str]]
@@ -89,14 +90,13 @@ REGRESS_DIR = ".regress_prev"
 
 
 def previous_release(workdir: Path) -> str | None:
-    """가장 최근 릴리즈 태그(`v0.N` 중 최댓값). 저장소가 아니거나 릴리즈가 없으면 None."""
+    """가장 최근 릴리즈 태그(`v0.N`·`v0.N.P` 중 최댓값). 저장소가 아니거나 릴리즈가 없으면 None."""
     if not (workdir / ".git").exists():
         return None
     try:
-        nums = [(int(m.group(1)), t) for t in tags(workdir, "v") if (m := re.fullmatch(r"v0\.(\d+)", t))]
+        return latest_version(tags(workdir, "v"))
     except GitError:
         return None
-    return max(nums)[1] if nums else None
 
 
 def _test_names(root: Path) -> set[str]:

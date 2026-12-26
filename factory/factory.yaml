@@ -91,10 +91,10 @@ blueprint:
       gates:
         release_signoff:
           prompt: 릴리즈 노트를 검토하고 이 결과물을 릴리즈(버전 태그, 변경 이력, 아카이브)할지 결정하세요.
-          outputs: "'approved'(릴리즈) 또는 거부 사유(릴리즈하지 않고 handoff)"
+          outputs: "'approved'(릴리즈, 제안된 버전 올림 사용), 'approved patch' 또는 'approved minor'(버전 올림을 직접 지정), 또는 거부 사유(릴리즈하지 않고 handoff)"
       to:
         - stage: release
-          when: 사람이 'approved' 로 응답한 경우.
+          when: 사람이 'approved' 로 응답한 경우('approved patch'·'approved minor' 포함).
         - stage: handoff
           when: 사람이 승인하지 않고 거부하거나 수정을 요구한 경우. 릴리즈하지 않는다.
 

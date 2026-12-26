@@ -54,8 +54,8 @@ class FakeTools:
         self.verifies.append(wd)
         return VerifyResult(self.passed, [Check("pytest", self.passed, "3 passed" if self.passed else "1 failed")])
 
-    def release(self, wd, run_id, request, notes, archive_dir):
-        self.releases.append({"run_id": run_id, "notes": notes, "archive_dir": archive_dir})
+    def release(self, wd, run_id, request, notes, archive_dir, bump="minor"):
+        self.releases.append({"run_id": run_id, "notes": notes, "archive_dir": archive_dir, "bump": bump})
         n = len(self.releases)
         return {"version": f"v0.{n}", "tag": f"v0.{n}", "commit": "abcdef1234567890", "archive": str(archive_dir / f"ws-v0.{n}.zip"), "changelog": "CHANGELOG.md"}
 

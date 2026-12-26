@@ -26,11 +26,12 @@ from .agent import READ_TOOLS, AgentConfig, AgentError, AgentResult, bash_allow_
 from .backends import call_backend
 from .context import as_dict
 from .loader import load_factory
-from .release import make_release
+from .release import BUMPS, make_release
 from .runtime import ExecutionStop, ScenarioError, StageContext, StageOutcome
 from .verify import run_verify
 
 _GATE_RETRIES = 3
+RELEASE_APPROVAL = "release_approval"  # 릴리즈 노트·버전 올림을 정하는 stage 이름(D60)
 _MAX_BLOCKED_ROUNDS = 3  # 한 stage 에서 막혔다고 보고해 사람의 지시를 받는 최대 횟수(D58)
 
 AgentFn = Callable[..., AgentResult]
@@ -163,6 +164,7 @@ class AgentExecutor:
         self._events = list(replay.events) if replay else []  # 아직 재생하지 않은 이전 기록
         self._seq = replay.last_seq if replay else 0  # 기록 파일 번호(호출·게이트 응답마다 1씩)
         self.replayed = 0
+        self._bump: str | None = None  # release_approval 이 제안한 버전 올림(게이트에서 사람에게 보인다, D60)
         self._decisions: list[str] = []  # 방금 끝난 작업 호출이 보고한 해석(N7). gate() 가 사람에게 보여 준다
         self.pending_gate: dict | None = None  # gate-pending 으로 멈췄을 때 기다리는 게이트(웹 UI 가 응답 폼을 만든다)
         self.replayed_cost = 0.0
@@ -243,6 +245,9 @@ class AgentExecutor:
         if ask_next:
             props["next"] = {"type": "string", "enum": candidates}
             required.append("next")
+        if ctx.name == RELEASE_APPROVAL:  # 버전 올림 제안(D60)
+            props["bump"] = {"type": "string", "enum": list(BUMPS)}
+            required.append("bump")
         schema = {"type": "object", "properties": props, "required": required}
 
         tools = tools_for_role(role)
@@ -250,6 +255,9 @@ class AgentExecutor:
         if editable:  # 막힘 보고(D58): 풀 수 없는 일을 review 반려 순환으로 돌리지 않고 사람에게 올린다
             props["blocked"] = {"type": "string"}
         prompt = self._work_prompt(ctx, gates, always, conditional, ask_next)
+        if ctx.name == RELEASE_APPROVAL:
+            prompt += ("\n\n# 버전 올림(bump)\nbump 에 이번 릴리즈의 버전 올림을 제안한다. patch: 버그 수정·문구·내부 정리처럼 사용자가 쓰는 기능이 늘거나 "
+                       "달라지지 않는 변경. minor: 기능 추가·동작 변경(회귀 검사 경고가 있으면 minor). 헷갈리면 minor. 사람이 게이트에서 바꿀 수 있다.")
         if editable:
             prompt += ("\n\n# 막혔을 때\n요청을 끝낼 수 없어 **사람의 결정·도움이 필요하면**(없는 패키지, 접근할 수 없는 것, 서로 양립하지 않는 요구 등) "
                        "스스로 우회하거나 가짜로 채우지 말고 blocked 에 사유를 한두 문장으로 적는다. **실제로 이 단계의 일을 끝낼 수 없을 때만** 쓴다: "
@@ -294,12 +302,14 @@ class AgentExecutor:
         # 에이전트가 요청을 혼자 해석했다고 보고하면 조건 게이트를 모두 연다: 사람이 그 해석을 보고 승인하거나 고치게 한다(N7, D56).
         opened = [*always, *[g for g in conditional if decisions or g in data.get("openGates", [])]]
         self._decisions = decisions
+        self._bump = data.get("bump") if data.get("bump") in BUMPS else None
         return StageOutcome(
             summary=text,
             next=data.get("next") if ask_next else None,
             open_gates=opened,
             meta={"costUsd": cost, "durationMs": duration, "turns": turns, "denials": denials,
                   **({"decisions": decisions} if decisions else {}),
+                  **({"bump": data["bump"]} if data.get("bump") in BUMPS else {}),
                   **({"replayed": True} if self._was_replay else {})},
         )
 
@@ -332,12 +342,48 @@ class AgentExecutor:
         if role == "verify":
             res = (self.verify_fn or run_verify)(wd)
             return {"summary": res.summary, "data": res.to_dict()}
-        notes = self._last_summary(ctx, "release_approval") or self._last_summary(ctx, "implement") or self.request
+        notes = self._release_notes(ctx)
         try:
-            rel = (self.release_fn or make_release)(wd, self.log_dir.name if self.log_dir else "run", self.request, notes, (self.log_dir or wd.parent) / "release")
+            rel = (self.release_fn or make_release)(wd, self.log_dir.name if self.log_dir else "run", self.request, notes,
+                                                    (self.log_dir or wd.parent) / "release", bump=self._release_bump(ctx))
         except Exception as err:  # noqa: BLE001 - 릴리즈 실패(git 없음 등)는 실행을 멈추고 사유를 남긴다
             raise ExecutionStop("agent-error", f"stage '{ctx.name}' 릴리즈에 실패했습니다: {err}") from err
         return {"summary": f"릴리즈 {rel['version']} 완료. 커밋 {str(rel['commit'])[:8]}, 아카이브 {rel['archive']}", "data": rel}
+
+    def _release_bump(self, ctx: StageContext) -> str:
+        """버전 올림: 게이트 응답의 `approved patch|minor` 가 우선, 없으면 release_approval 의 제안, 없으면 minor(D60)."""
+        for step in reversed(ctx.history):
+            if step.stage != RELEASE_APPROVAL:
+                continue
+            answer = str(next(iter((step.gates or {}).values()), "") or "")
+            m = re.match(r"\s*approved\b[\s:,-]*(patch|minor)\b", answer, re.I)
+            if m:
+                return m.group(1).lower()
+            proposed = (step.run or {}).get("bump")
+            return proposed if proposed in BUMPS else "minor"
+        return "minor"
+
+    def _release_notes(self, ctx: StageContext) -> str:
+        """변경 이력에 들어갈 릴리즈 노트: 릴리즈 승인 요약 + 스펙·구현·검토·점검 결과 + 점검 경고(회귀 검사 등)(D60)."""
+        head = self._last_summary(ctx, RELEASE_APPROVAL) or self._last_summary(ctx, "implement") or self.request
+        lines = [head.strip()]
+
+        def add(label: str, text: str) -> None:
+            text = " ".join(text.split())
+            if text:
+                lines.append(f"- {label}: {text[:400]}")
+        add("스펙", self._last_summary(ctx, "spec"))
+        add("구현", self._last_summary(ctx, "implement"))
+        add("검토", self._last_summary(ctx, "review"))
+        for step in reversed(ctx.history):
+            if step.run and step.run.get("tool") == "verify":
+                checks = (step.run.get("data") or {}).get("checks") or []
+                add("점검", ", ".join(f"{c['name']} {'통과' if c['ok'] else '실패'}" for c in checks if c.get("ok") or c.get("blocking")))
+                for c in checks:
+                    if not c.get("ok") and not c.get("blocking"):
+                        add("경고", f"{c['name']} ({c.get('detail', '')})" if c.get("detail") else str(c["name"]))
+                break
+        return "\n".join(lines)
 
     def _last_summary(self, ctx: StageContext, stage: str) -> str:
         for step in reversed(ctx.history):
@@ -352,6 +398,8 @@ class AgentExecutor:
     def gate(self, ctx: StageContext, name: str, gate: dict) -> str:
         decisions = list(self._decisions) if ctx.stage.get("gates") else []
         self.say(f"\n[게이트 {name}] stage '{ctx.name}': {gate.get('prompt', '')}\n  기대하는 응답: {gate.get('outputs', '')}")
+        if self._bump and ctx.name == RELEASE_APPROVAL:
+            self.say(f"  제안된 버전 올림: {self._bump}  (바꾸려면 'approved patch' 또는 'approved minor' 로 응답)")
         if decisions:
             self.say("  ⚠ 사람이 확인할 해석(요청의 충돌·모호함을 에이전트가 정한 것):\n" + "\n".join(f"   - {d}" for d in decisions))
         event = self._next_event("gate", ctx, name)

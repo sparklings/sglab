@@ -25,6 +25,7 @@ from .deliverable import GitError, ensure_repo, head, snapshot
 from .jobs import ControlConfig, JobManager
 from .preview import PreviewManager
 from .server import LOOPBACK, make_server
+from .release import ReleaseError, cancel_release
 from .runs import format_runs, list_runs, plan_prune, prune
 from .runtime import DEFAULT_MAX_STEPS, POLICIES, Scenario, ScenarioError, load_blueprint, simulate
 from .settings import Profile, SettingsError, describe, load as load_settings, remove as remove_profile, resolve, save as save_settings, upsert, use as use_profile
@@ -369,6 +370,27 @@ def _cmd_settings(args: argparse.Namespace) -> int:
         return 2
 
 
+def _cmd_release_cancel(args: argparse.Namespace) -> int:
+    """최신 릴리즈를 취소한다(D60). 확인 질문을 거친다(--yes 로 건너뜀)."""
+    from .release import latest_version
+    from .deliverable import tags
+    wd = args.workdir
+    try:
+        target = args.version or latest_version(tags(wd, "v")) if (wd / ".git").exists() else None
+        if not args.yes:
+            answer = input(f"{wd} 의 릴리즈 {target or '(없음)'} 을 취소합니다(릴리즈 커밋을 되돌리고 태그를 canceled/ 로 옮김). 계속할까요? [y/N] ")
+            if answer.strip().lower() not in ("y", "yes"):
+                print("취소하지 않았습니다.", file=sys.stderr)
+                return 1
+        out = cancel_release(wd, args.version)
+    except (ReleaseError, GitError) as err:
+        print(f"릴리즈를 취소하지 못했습니다: {err}", file=sys.stderr)
+        return 1
+    print(f"릴리즈 {out['version']} 을 취소했습니다. 태그는 {out['tag']} 로 옮겼고 되돌림 커밋은 {str(out['revert'])[:8]} 입니다. "
+          "아카이브 zip 은 지우지 않았습니다.")
+    return 0
+
+
 def _cmd_runs(args: argparse.Namespace) -> int:
     if args.prune:
         return _cmd_runs_prune(args)
@@ -485,6 +507,11 @@ def build_parser() -> argparse.ArgumentParser:
     u.add_argument("--include-incomplete", action="store_true", help="--prune 때 끝나지 않은(이어할 수 있는) 기록도 지운다")
     u.add_argument("--yes", action="store_true", help="--prune 을 실제로 실행한다")
     u.set_defaults(func=_cmd_runs)
+    rc = sub.add_parser("release-cancel", help="결과물의 최신 릴리즈를 취소한다(릴리즈 커밋을 되돌리고 태그를 canceled/ 로 옮긴다)")
+    rc.add_argument("--workdir", type=Path, default=Path("workspace"), help="결과물 폴더(기본 workspace)")
+    rc.add_argument("--version", help="취소할 버전(최신 릴리즈만 가능, 생략하면 최신)")
+    rc.add_argument("--yes", action="store_true", help="확인 질문을 건너뛴다")
+    rc.set_defaults(func=_cmd_release_cancel)
     st = sub.add_parser("settings", help="에이전트 프로필 설정(백엔드·모델·호환 서버 주소·키 환경 변수 이름). 키 값은 저장하지 않는다")
     st.add_argument("action", choices=["list", "detect", "test", "use", "set", "remove"], nargs="?", default="list")
     st.add_argument("name", nargs="?", help="프로필 이름(use·set·remove 필수, test 는 생략하면 활성 프로필)")

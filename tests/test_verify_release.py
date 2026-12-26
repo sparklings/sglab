@@ -219,7 +219,7 @@ class TestToolStages:
         tools = FakeTools()
         run(make(tmp_path, FakeAgent(FULL), tools=tools))
         rel = tools.releases[0]
-        assert rel["notes"] == "릴리즈 노트 초안" and rel["run_id"] == "log" and rel["archive_dir"] == tmp_path / "log" / "release"
+        assert rel["notes"].startswith("릴리즈 노트 초안") and rel["run_id"] == "log" and rel["archive_dir"] == tmp_path / "log" / "release"
 
     def test_rejected_release_goes_to_handoff_without_releasing(self, tmp_path):
         from test_run import FULL, FakeAgent, FakeTools, make, run
