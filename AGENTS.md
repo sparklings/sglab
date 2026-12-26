@@ -4,7 +4,7 @@ sglab 에서 작업하는 에이전트와 사람을 위한 안내.
 
 ## 목적과 범위
 
-OFS(Open Factory Spec) v0.2.0 **학습 프로젝트**. 범위는 파서 + 검증기(P0)와, 에이전트 없이 blueprint 를 따라가는 미니 런타임(`simulate`, `explore`), 그리고 Claude Code CLI 로 stage 를 실행하는 `run` 이다.
+**목표(2026-12-26 수정):** OFS(Open Factory Spec) v0.2.0 을 기반으로 **sglab 이라는 소프트웨어 팩토리를 구현**한다(요청 → 결과물 → 실행·테스트·릴리즈, 대시보드·웹 UI 포함). 학습은 목적이 아니라 부산물이다. 현재 범위는 파서 + 검증기(P0)와, 에이전트 없이 blueprint 를 따라가는 미니 런타임(`simulate`, `explore`), 그리고 Claude Code CLI 로 stage 를 실행하는 `run` 이다.
 대시보드, 컨테이너/VM 환경은 보류 상태이므로 범위를 넓히기 전에 사용자에게 먼저 묻는다.
 
 ## 명령

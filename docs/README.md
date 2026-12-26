@@ -1,6 +1,6 @@
 # sglab 문서
 
-sglab 은 **Open Factory Spec(OFS) v0.2.0 을 직접 구현하며 배우는 학습 프로젝트**다.
+sglab 은 **Open Factory Spec(OFS) v0.2.0 을 기반으로 한 소프트웨어 팩토리**다(2026-12-26 목표 수정: 학습 프로젝트가 아니라 팩토리 구현이 목표).
 OFS 팩토리 디렉터리를 읽고 스펙에 맞는지 검사해 **진단(diagnostic)** 으로 알려 주는 명령줄 도구 `sglab validate` 를 만든다.
 범위는 **파서 + 검증기**(P0), blueprint 를 따라가 보는 **미니 런타임**(`sglab simulate`, `sglab explore`), 그리고 stage 를 Claude Code CLI 로 실제 실행하는 **에이전트 실행**(`sglab run`)이다.
 
@@ -75,7 +75,7 @@ Warp Factories 는 Warp 의 상용 런타임이다. 공식 예제는 `schemaVers
 
 | 항목 | 결정 |
 |---|---|
-| 목적 | 학습. OFS 를 구현하며 스펙을 이해한다 |
+| 목적 | OFS 기반 소프트웨어 팩토리 sglab 구현(요청 → 결과물 → 실행·테스트·릴리즈, 대시보드·웹 UI) |
 | 실행 환경 | Windows 11 네이티브. VM, 컨테이너, WSL 없음. 지정한 폴더 안에서 배포·테스트·삭제 |
 | 격리 | 없음. 신뢰하는 학습 코드만 돌린다(에이전트는 사용자 계정 권한으로 돈다) |
 | 스택 | Python 3.14(uv), 추후 Flask, SQLite |

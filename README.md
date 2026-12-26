@@ -1,10 +1,10 @@
 # sglab
 
-Open Factory Spec(OFS) v0.2.0을 **직접 구현하며 배우는** 학습 프로젝트입니다.
+Open Factory Spec(OFS) v0.2.0 을 기반으로 한 **소프트웨어 팩토리 sglab** 입니다. 요청 하나가 결과물이 되고, 그 결과물을 실행·테스트·릴리즈하는 환경을 만드는 것이 목표입니다.
 범위는 OFS 팩토리 디렉터리를 읽고 검증하는 **파서 + 검증기**(P0), blueprint 를 따라가 보는 **미니 런타임**(`simulate`, `explore`), 그리고 Claude Code CLI 로 stage 를 실제 실행하는 **에이전트 실행**(`run`)입니다.
 
 - 기준 명세: <https://github.com/warpdotdev/open-factory-spec> (MIT, 커밋 `131a6e0`)
-- 환경: Windows 네이티브, Python 3.14(uv), 격리 없음(신뢰하는 학습 코드 전제)
+- 환경: Windows 네이티브, Python 3.14(uv), 격리 없음(신뢰하는 코드 전제, 사용자 계정 권한)
 - `validate` 는 파일 트리가 스펙에 맞는지 확인하고, `simulate` 는 시나리오대로 blueprint 를 따라가 보며(에이전트 없음),
   `explore` 는 모든 경로·순환·막다른 stage 를 분석하고, **`run` 은 에이전트를 실제로 실행합니다**(비용이 들고, 격리가 없어 사용자 계정 권한으로 돕니다).
 

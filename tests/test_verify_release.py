@@ -81,6 +81,39 @@ class TestRelease:
         assert (tmp_path / "rel-log" / "release" / "ws-v0.1.zip").is_file()
         assert __import__("pathlib").Path(rel["archive"]).is_absolute()
 
+    def test_failed_release_leaves_no_tag_commit_or_changelog(self, tmp_path, monkeypatch):
+        # 아카이브 단계가 실패해도 태그·릴리즈 커밋·CHANGELOG 를 남기지 않는다(N4, E6 에서 v0.1 이 남은 채 v0.2 가 생겼다).
+        import sglab.release as release
+        from sglab.deliverable import GitError, head
+        ws = self._ws(tmp_path)
+        real = release.git
+
+        def failing(wd, *args, **kw):
+            if args and args[0] == "archive":
+                raise GitError("git archive 실패: 시험용")
+            return real(wd, *args, **kw)
+
+        monkeypatch.setattr(release, "git", failing)
+        try:
+            make_release(ws, "r1", "요청", "내용", tmp_path / "log")
+            raise AssertionError("실패해야 한다")
+        except GitError:
+            pass
+        assert tags(ws, "v") == [] and not (ws / "CHANGELOG.md").exists()
+        monkeypatch.setattr(release, "git", real)
+        assert make_release(ws, "r1", "요청", "내용", tmp_path / "log")["version"] == "v0.1"  # 재시도는 v0.1 부터
+        assert head(ws)
+
+    def test_same_run_released_again_reuses_the_version(self, tmp_path):
+        # 같은 실행의 이어하기는 버전을 늘리지 않고 같은 릴리즈를 돌려준다(아카이브만 다시 만든다).
+        ws = self._ws(tmp_path)
+        first = make_release(ws, "r1", "요청", "내용", tmp_path / "log")
+        __import__("os").remove(first["archive"])
+        again = make_release(ws, "r1", "요청", "내용", tmp_path / "log")
+        assert again["version"] == "v0.1" and again["commit"] == first["commit"] and tags(ws, "v") == ["v0.1"]
+        assert __import__("pathlib").Path(again["archive"]).is_file()
+        assert (ws / "CHANGELOG.md").read_text(encoding="utf-8").count("## v0.1") == 1
+
     def test_second_release_increments_and_prepends(self, tmp_path):
         ws = self._ws(tmp_path)
         make_release(ws, "r1", "첫 요청", "첫 내용", tmp_path / "log")
