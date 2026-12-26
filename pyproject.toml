@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "sglab"
 version = "0.1.0"
-description = "Open Factory Spec(OFS) v0.2.0 학습용 파서·검증기"
+description = "Open Factory Spec(OFS) v0.2.0 기반 소프트웨어 팩토리(검증기·런타임·에이전트 실행·대시보드)"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [

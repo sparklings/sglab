@@ -3,8 +3,9 @@
 사용(결과물의 가상환경으로 돌려야 flask 를 쓸 수 있다):
     uv run --project workspace python src/sglab/probe_deliverable.py workspace
 
-Flask 테스트 클라이언트만 쓰므로 포트를 열지 않고, 임시 DB 파일을 새로 만들어 쓴다(결과물의 memo.db 는 건드리지 않는다).
+Flask 테스트 클라이언트만 쓰므로 포트를 열지 않고, 임시 DB 파일을 새로 만들어 쓴다(결과물의 DB 파일은 건드리지 않는다).
 결과물이 `app.py` 에 `create_app(db 경로)` 또는 `create_app({"DATABASE": ...})` 를 가진다고 가정한다(운영 팩토리의 스펙).
+시험 대상(경로·메서드·폼 필드)은 앱의 `url_map` 과 인자 없는 GET 페이지의 폼에서 찾는다. 특정 앱을 가정하지 않는다.
 500 응답이나 예외가 하나라도 있으면 종료 코드 1. 결과는 한 줄 JSON 으로 출력한다. docs/decisions.md D34, D35.
 """
 
@@ -44,53 +45,110 @@ def code(fn):
         return f"예외:{type(err).__name__}"
 
 
+PARAM = re.compile(r"<(?:(?P<conv>[^:>]+):)?(?P<name>[^>]+)>")
+BAD_VALUES = {"큰 값": BIG_ID, "음수": "-1", "0": "0", "문자": "abc"}
+
+
+def url_variants(rule: str) -> dict[str, str]:
+    """경로 인자가 있는 규칙을 경계 값으로 채운 URL 들. 인자가 없으면 빈 dict."""
+    if not PARAM.search(rule):
+        return {}
+    return {label: PARAM.sub(lambda m: val, rule) for label, val in BAD_VALUES.items()}
+
+
+def form_fields(html: str) -> list[str]:
+    """HTML 폼의 입력 이름들(input·textarea·select). 순서를 지키고 중복을 뺀다."""
+    names = re.findall(r"<(?:input|textarea|select)\b[^>]*?\bname=[\"']([^\"']+)[\"']", html, flags=re.I)
+    return list(dict.fromkeys(names))
+
+
+def _rules(app) -> list:
+    return [r for r in app.url_map.iter_rules() if r.endpoint != "static"]
+
+
+def _payloads(fields: list[str]) -> dict[str, dict]:
+    """폼 필드 이름만 아는 상태에서 만드는 경계 입력들(어떤 앱이든 같은 방식)."""
+    f = fields or ["name"]
+    def fill(v):
+        return {k: v for k in f}
+    first = f[0]
+    return {
+        "10만자 값": fill("가" * 100000),
+        "NUL 문자": fill("a\x00b"),
+        "필드 없음": {},
+        "첫 필드만": {first: "x"},
+        "SQL 메타문자": fill("x'); DROP TABLE t;--%_\\"),
+        "HTML": fill("<script>alert(1)</script>"),
+    }
+
+
 def probe(app) -> dict:
+    """앱의 `url_map` 에서 시험 대상을 찾아 경계 입력을 넣어 본다. 특정 앱(경로·필드)을 가정하지 않는다."""
     c = app.test_client()
     r: dict = {}
-    for name, fn in {
-        "큰 id GET edit": lambda: c.get(f"/{BIG_ID}/edit"),
-        "큰 id POST edit": lambda: c.post(f"/{BIG_ID}/edit", data={"title": "a", "body": ""}),
-        "큰 id POST delete": lambda: c.post(f"/{BIG_ID}/delete"),
-        "음수 id GET edit": lambda: c.get("/-1/edit"),
-        "0 id POST delete": lambda: c.post("/0/delete"),
-        "문자 id GET edit": lambda: c.get("/abc/edit"),
-        "10만자 제목": lambda: c.post("/create", data={"title": "가" * 100000, "body": ""}),
-        "10만자 본문": lambda: c.post("/create", data={"title": "x", "body": "나" * 100000}),
-        "NUL 문자": lambda: c.post("/create", data={"title": "a\x00b", "body": "c\x00d"}),
-        "제목 필드 없음": lambda: c.post("/create", data={"body": "본문만"}),
-        "SQL 메타문자": lambda: c.post("/create", data={"title": "x'); DROP TABLE memos;--", "body": "%_\\"}),
-    }.items():
-        r[name] = code(fn)
-    c.post("/create", data={"title": "<script>alert(1)</script>", "body": "<b>x</b>"})
-    page = c.get("/").get_data(as_text=True)
-    r["HTML 이스케이프"] = "&lt;script&gt;" in page and "<script>alert(1)</script>" not in page
-    r["목록 아직 정상"] = code(lambda: c.get("/")) == 200  # DROP TABLE 시도 뒤에도 목록이 열려야 한다
-    # 같은 내용을 두 번 제출: 서버가 죽지 않고 둘 다 정상 응답이면 된다(중복 막기는 스펙에 없으면 요구하지 않는다)
-    r["중복 제출"] = [code(lambda: c.post("/create", data={"title": "같은 제목", "body": ""})) for _ in range(2)]
-    # 동시 생성: 데이터베이스 잠김 같은 500 이 나지 않아야 한다
-    def create(i):
-        return code(lambda: app.test_client().post("/create", data={"title": f"동시 {i}", "body": "x"}))
-    with ThreadPoolExecutor(max_workers=16) as pool:
-        r["동시 생성 16건"] = sorted(set(map(str, pool.map(create, range(48)))))
+    rules = _rules(app)
+    gets = sorted({x.rule for x in rules if "GET" in x.methods and not x.arguments})
+    # 폼 필드 이름은 인자 없는 GET 페이지에서 찾는다
+    fields: list[str] = []
+    pages: dict[str, str] = {}
+    for path in gets:
+        try:
+            resp = c.get(path)
+        except Exception as err:  # noqa: BLE001
+            r[f"GET {path}"] = f"예외:{type(err).__name__}"
+            continue
+        r[f"GET {path}"] = resp.status_code
+        if resp.status_code == 200:
+            pages[path] = resp.get_data(as_text=True)
+            fields += [n for n in form_fields(pages[path]) if n not in fields]
+    r["GET 경로 수"] = len(gets)
+    r["폼 필드"] = fields
+    payloads = _payloads(fields)
+    # 경로 인자 경계 값: 모든 메서드에 시도한다(5xx 만 문제다)
+    for x in rules:
+        for label, url in url_variants(x.rule).items():
+            for method in sorted(x.methods & {"GET", "POST"}):
+                kw = {"data": {n: "a" for n in (fields or ["name"])}} if method == "POST" else {}
+                r[f"{method} {x.rule} {label}"] = code(lambda url=url, method=method, kw=kw: getattr(c, method.lower())(url, **kw))
+    # 인자 없는 POST: 경계 입력
+    posts = sorted({x.rule for x in rules if "POST" in x.methods and not x.arguments})
+    for path in posts:
+        for label, data in payloads.items():
+            r[f"POST {path} {label}"] = code(lambda path=path, data=data: c.post(path, data=data))
+    # HTML 이스케이프: 넣은 <script> 가 어느 페이지에서든 그대로 나오면 안 된다
+    raw = "<script>alert(1)</script>"
+    r["HTML 이스케이프"] = all(raw not in c.get(path).get_data(as_text=True) for path in pages)
+    # 공격 뒤에도 페이지가 열려야 한다
+    for path in pages:
+        r[f"GET {path} 아직 정상"] = code(lambda path=path: c.get(path)) == 200
+    # 중복 제출과 동시 요청: 데이터베이스 잠김 같은 500 이 나지 않아야 한다
+    if posts:
+        path, body = posts[0], {n: "같은 값" for n in (fields or ["name"])}
+        r["중복 제출"] = [code(lambda: c.post(path, data=body)) for _ in range(2)]
+        def create(i):
+            return code(lambda: app.test_client().post(path, data={n: f"동시 {i}" for n in (fields or ["name"])}))
+        with ThreadPoolExecutor(max_workers=16) as pool:
+            r["동시 요청 16건"] = sorted(set(map(str, pool.map(create, range(48)))))
     # 검색(있을 때만): 흔한 이름의 질의 인자를 시도해 500 이 나지 않는지 본다
-    base = c.get("/").get_data(as_text=True)  # 인자를 무시하는 앱과 구분하려고 결과가 달라지는 인자만 검색으로 본다
-    found = [q for q in ("q", "query", "search", "keyword") if c.get("/", query_string={q: "동시 1"}).get_data(as_text=True) != base]
-    r["검색 인자"] = found[0] if found else None
-    if found:
-        q = found[0]
-        for name, val in {"검색 %": "%", "검색 _": "_", "검색 따옴표": "'\"", "검색 10만자": "가" * 100000, "검색 빈값": ""}.items():
-            r[name] = code(lambda val=val: c.get("/", query_string={q: val}))
-        hit = c.get("/", query_string={q: "동시 1"}).get_data(as_text=True)
-        r["검색 결과 반영"] = "동시 1" in hit and "같은 제목" not in hit
-        pct = c.get("/", query_string={q: "%"}).get_data(as_text=True)
-        r["검색 %가 전체 일치 아님"] = "같은 제목" not in pct  # LIKE 와일드카드를 그대로 쓰면 전부 나온다(참고용)
-    r["총 N개 표시"] = bool(re.search(r"총\s*\d+\s*개", c.get("/").get_data(as_text=True)))
+    if "/" in pages:
+        base = c.get("/").get_data(as_text=True)
+        found = [q for q in ("q", "query", "search", "keyword") if c.get("/", query_string={q: "동시 1"}).get_data(as_text=True) != base]
+        r["검색 인자"] = found[0] if found else None
+        if found:
+            q = found[0]
+            for name, val in {"검색 %": "%", "검색 _": "_", "검색 따옴표": "'\"", "검색 10만자": "가" * 100000, "검색 빈값": ""}.items():
+                r[name] = code(lambda val=val: c.get("/", query_string={q: val}))
     return r
+
+
+INFO_KEYS = {"GET 경로 수", "폼 필드", "검색 인자"}  # 상태 코드가 아닌 참고 정보
 
 
 def failures(result: dict) -> list[str]:
     bad = []
     for key, val in result.items():
+        if key in INFO_KEYS:
+            continue
         vals = val if isinstance(val, list) else [val]
         if any(isinstance(v, str) and (v.startswith("예외") or v.startswith("5")) or v == 500 or (isinstance(v, int) and v >= 500) for v in vals):
             bad.append(key)

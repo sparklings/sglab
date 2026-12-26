@@ -454,7 +454,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="sglab", description="Open Factory Spec v0.2.0 학습용 검증기")
+    parser = argparse.ArgumentParser(prog="sglab", description="Open Factory Spec v0.2.0 기반 소프트웨어 팩토리")
     sub = parser.add_subparsers(dest="command", required=True)
     v = sub.add_parser("validate", help="팩토리 디렉터리를 검증한다")
     v.add_argument("root", type=Path, help="factory.yaml 이 있는 디렉터리")

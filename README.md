@@ -1,7 +1,7 @@
 # sglab
 
 Open Factory Spec(OFS) v0.2.0 을 기반으로 한 **소프트웨어 팩토리 sglab** 입니다. 요청 하나가 결과물이 되고, 그 결과물을 실행·테스트·릴리즈하는 환경을 만드는 것이 목표입니다.
-범위는 OFS 팩토리 디렉터리를 읽고 검증하는 **파서 + 검증기**(P0), blueprint 를 따라가 보는 **미니 런타임**(`simulate`, `explore`), 그리고 Claude Code CLI 로 stage 를 실제 실행하는 **에이전트 실행**(`run`)입니다.
+범위는 OFS 팩토리 디렉터리를 읽고 검증하는 **파서 + 검증기**(P0), blueprint 를 따라가 보는 **미니 런타임**(`simulate`, `explore`), 그리고 Claude Code CLI·opencode 등으로 stage 를 실제 실행하는 **에이전트 실행**(`run`)입니다.
 
 - 기준 명세: <https://github.com/warpdotdev/open-factory-spec> (MIT, 커밋 `131a6e0`)
 - 환경: Windows 네이티브, Python 3.14(uv), 격리 없음(신뢰하는 코드 전제, 사용자 계정 권한)
@@ -23,13 +23,13 @@ uv run sglab serve --control      # 웹에서 실행까지 하려면(비용 발�
 |---|---|---|
 | 대시보드·웹 UI | <http://127.0.0.1:3944/> | 실행 목록·비용·게이트·릴리즈·대기열. `--control` 이면 새 요청 입력, 게이트 응답, 이어하기 |
 | 결과물(workspace) | <http://127.0.0.1:4000/> | 대시보드의 **결과물 미리보기 → 결과물 서버 시작** 을 누른 뒤 **결과물 열기 ↗** (새 창) |
-| 상태 API | <http://127.0.0.1:3944/api/runs> | JSON. `/api/preview`, `/api/gates`, `/api/releases`, `/api/queue` 도 있다 |
+| 상태 API | <http://127.0.0.1:3944/api/runs> | JSON. `/api/preview`, `/api/gates`, `/api/releases`, `/api/queue`, `/api/metrics` 도 있다 |
 
 - 끝내기: 서버를 띄운 터미널에서 `Ctrl+C`. 이때 sglab 이 띄운 결과물 서버도 같이 끝난다.
 - 포트가 이미 쓰이면 `--port 3945`(대시보드), `--preview-port 4001`(결과물)로 바꾼다.
 - 결과물 서버는 코드가 바뀌어도 자동으로 다시 시작되지 않는다. **끝내기 → 시작** 을 누른다.
 - 화면이 안 열리면: 터미널에 "서버를 열지 못했습니다" 가 있는지 보고, `uv run sglab serve` 가 프로젝트 폴더에서 실행됐는지 확인한다.
-- `--control` 은 에이전트를 사용자 계정 권한으로 `workspace/` 에서 실행한다(격리 없음). 요청 하나에 보통 $0.05~0.1 안팎이다(haiku 실측). 자세한 내용은 [docs/usage.md](docs/usage.md) 의 serve 절.
+- `--control` 은 에이전트를 사용자 계정 권한으로 `workspace/` 에서 실행한다(격리 없음). 요청 하나의 비용은 모델·요청 크기에 따라 달라서(sonnet 실측 약 $0.7~1.2, 정가 기준 추정) `--max-cost` 로 상한을 둔다. 자세한 내용은 [docs/usage.md](docs/usage.md) 의 serve 절.
 
 ## 빠른 시작
 

@@ -202,6 +202,14 @@ uv run sglab runs [--log-dir .sglab-run] [--limit 20] [--format text|json]
 
 결과물 점검(서버를 띄우지 않는다): `uv run --project workspace python src/sglab/probe_deliverable.py workspace`. 500 이나 예외가 있으면 종료 코드 1. verify stage 는 여기에 더해 sglab 이 서버를 임시 DB 로 잠깐 띄워 GET 경로의 5xx 를 본다(`서버 점검`, D62).
 
+## release-cancel: 최신 릴리즈 취소
+
+```
+uv run sglab release-cancel --workdir workspace [--yes]
+```
+
+결과물 저장소의 **최신** 릴리즈를 취소한다: 되돌림 커밋(`git revert`)을 만들고 태그는 `canceled/<버전>` 으로 옮긴다(기록은 남고 같은 버전 번호는 다시 쓸 수 있다, [D60](decisions.md)). `--yes` 가 없으면 확인을 묻는다.
+
 ## serve: 대시보드, 읽기 전용 API, 웹 UI
 
 ```
@@ -220,6 +228,8 @@ uv run sglab serve --control [--factory factory] [--workdir workspace]   # + 웹
 
 **결과물 미리보기([D44](decisions.md#d44-결과물-미리보기와-포트)):** 대시보드의 "결과물 미리보기" 에서 `--control` 일 때 "결과물 서버 시작" 을 누르면 작업 폴더의 결과물(Flask 앱)이 `http://127.0.0.1:4000/` 에 열리고(`--preview-port` 로 변경), "결과물 열기" 링크가 새 창으로 연다. 끝내기 버튼이나 서버 종료로 끝난다. 격리는 하지 않는다([D43](decisions.md#d43-격리하지-않는다)).
 
+**릴리즈 취소·미리보기 종류:** 릴리즈 표에서 최신 릴리즈만 "취소" 할 수 있다(확인 체크 필요, 실행 중에는 거절, [D64](decisions.md)). CLI 결과물은 서버 대신 인자·표준입력을 넣어 한 번 실행해 보는 미리보기를 쓴다([D63](decisions.md)). 릴리즈 게이트에서는 `approved patch|minor` 로 버전 증가 폭을 고른다([D60](decisions.md)).
+
 ### 읽기 전용 API
 
 ```
@@ -236,7 +246,8 @@ uv run sglab serve [--log-dir .sglab-run] [--port 3944]
 | `/api/runs/<id>/logs/<파일>` | 호출·게이트 기록 하나 |
 | `/api/gates` | 응답을 기다리며 멈춘 게이트(`runId`, `gate`, `stage`, 이어하기 명령) |
 | `/api/releases` | 릴리즈 목록(`version`, `runId`, `commit`, `archive`) |
-| `/api/preview` | 결과물 미리보기 상태(`state`, `port`, `url`, `message`, `canStart`) |
+| `/api/preview` | 결과물 미리보기 상태(`state`, `port`, `url`, `message`, `canStart`, `kind`) |
+| `/api/metrics` | 운영 지표(최근 실행의 성공률·비용·반려 수 등)와 알림([D61](decisions.md)) |
 
 ## simulate·explore 의 JSON 출력
 

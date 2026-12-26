@@ -1,3 +1,3 @@
-"""sglab: Open Factory Spec(OFS) v0.2.0 학습용 파서·검증기."""
+"""sglab: Open Factory Spec(OFS) v0.2.0 기반 소프트웨어 팩토리."""
 
 OFS_SPEC_VERSION = "0.2.0"

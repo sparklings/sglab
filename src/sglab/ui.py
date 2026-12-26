@@ -297,7 +297,7 @@ def _new_request_form(token: str, workdir: str) -> str:
     return (
         '<h2>새 요청</h2><div class="panel"><form method="post" action="/ui/run">'
         f'<input type="hidden" name="token" value="{esc(token)}">'
-        '<textarea name="request" data-key="request" rows="3" maxlength="4000" required placeholder="예: 메모 목록 화면 맨 위에 전체 메모 개수를 표시해줘"></textarea>'
+        '<textarea name="request" data-key="request" rows="3" maxlength="4000" required placeholder="예: 목록 화면 맨 위에 전체 항목 개수를 표시해줘"></textarea>'
         '<p class="warn">에이전트가 <b>사용자 계정 권한</b>으로 작업 폴더에서 실행되며 비용이 듭니다(격리 없음). '
         f"작업 폴더: {esc(workdir)}</p>"
         '<button type="submit">실행 시작</button></form></div>'
