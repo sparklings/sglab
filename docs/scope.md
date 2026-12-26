@@ -15,7 +15,7 @@ sglab 이 **하지 않는 것**, 나중으로 **미룬 결정**, 프로젝트와
 ## 1. 검증기가 하지 않는 것
 
 - 공유 컴포넌트(`warp/...`, `imports/*.yaml` 의 원격 저장소)를 내려받거나 해석하지 않는다. 경고로만 알린다([D12](decisions.md#d12-공유-컴포넌트는-확인-불가로-다룬다)).
-- `when` 의 자연어 판단, 게이트 응답 처리, 스케줄 실행 같은 **런타임 동작**은 `validate` 가 다루지 않는다. blueprint 를 따라가 보는 것은 `sglab simulate`(에이전트는 실행하지 않음, [D19~D22](decisions.md#미니-런타임)), 실제로 실행하는 것은 `sglab run`([D26~D47](decisions.md#에이전트-실행))이다.
+- `when` 의 자연어 판단, 게이트 응답 처리, 스케줄 실행 같은 **런타임 동작**은 `validate` 가 다루지 않는다. blueprint 를 따라가 보는 것은 `sglab simulate`(에이전트는 실행하지 않음, [D19~D22](decisions.md#미니-런타임)), 실제로 실행하는 것은 `sglab run`([D26~D48](decisions.md#에이전트-실행))이다.
 - `hooks`, `mcpServers`, `harness` 의 내부 값은 스키마가 허용하는 범위까지만 본다.
 - `inputs`, `outputs` 는 산문이라 단계 사이의 계약을 기계가 확인할 수 없다.
 - **통과의 의미:** "OFS v0.2.0 형식에 맞는다"는 뜻이다. Warp Factories 에서 그대로 실행된다는 뜻이 아니다(Warp 는 `schemaVersion: v1alpha1`).

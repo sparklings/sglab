@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import difflib
 import json
 import os
 import re
@@ -22,6 +23,8 @@ from typing import Callable, Protocol
 MAX_REQUEST = 4000
 MAX_ANSWER = 2000
 MAX_QUEUE = 20
+MAX_PLAN = 200_000
+PLAN_FILES = {"spec": "SPEC.md"}  # 게이트가 이 stage 에서 멈췄을 때 사람이 고칠 수 있는 계획 문서(작업 폴더 루트, D48)
 QUEUE_FILE = ".queue.json"
 _ID = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]*$")
 
@@ -244,6 +247,83 @@ class JobManager:
                 raise JobError("이 실행은 게이트 응답을 기다리고 있지 않습니다.")
             self._ensure_not_busy(run_id)
             self._ensure_room()
+            self._submit(run_id, "gate", self._base("resume", run_id, run_dir) + ["--gate-answer", f"{pending['gate']}={answer}"])
+
+    # ---- 계획 문서 보기·고치기(D48) ----
+    def _pending(self, run_id: str) -> tuple[Path, dict]:
+        run_dir = self._run_dir(run_id)
+        result = self._result(run_dir)
+        pending = result.get("pendingGate")
+        if result.get("status") != "gate-pending" or not isinstance(pending, dict) or not pending.get("gate"):
+            raise JobError("이 실행은 게이트 응답을 기다리고 있지 않습니다.")
+        return run_dir, pending
+
+    def _plan_path(self, name: str) -> Path | None:
+        """작업 폴더 루트의 고정된 파일 하나만. 링크이거나 작업 폴더 밖이면 쓰지 않는다."""
+        path = self.config.workdir / name
+        try:
+            if path.is_symlink() or not path.is_file():
+                return None
+            path.resolve().relative_to(self.config.workdir.resolve())
+        except (OSError, ValueError):
+            return None
+        return path
+
+    def plan_info(self, run_id: str) -> dict | None:
+        """게이트에서 멈춘 stage 의 계획 문서(이름·내용). 고칠 수 없는 게이트이거나 파일이 없으면 None."""
+        with self._lock:
+            try:
+                _, pending = self._pending(run_id)
+            except JobError:
+                return None
+            name = PLAN_FILES.get(str(pending.get("stage")))
+            path = self._plan_path(name) if name else None
+            if path is None:
+                return None
+            try:
+                return {"file": name, "content": path.read_text(encoding="utf-8").replace("\r\n", "\n")}
+            except (OSError, ValueError):
+                return None
+
+    def edit_plan(self, run_id: str, content: str) -> None:
+        """계획 문서를 사람이 고친 내용으로 쓰고(sglab 이 쓴다, 에이전트는 관여하지 않는다) 변경을 기록한 뒤 승인 응답을 보낸다.
+
+        응답 문장에 직접 수정했다고 적어, 이후 stage 의 에이전트가 이력에서 보고 수정본을 따르게 한다."""
+        with self._lock:
+            run_dir, pending = self._pending(run_id)
+            name = PLAN_FILES.get(str(pending.get("stage")))
+            if name is None:
+                raise JobError("이 게이트에서는 계획 문서를 고칠 수 없습니다.")
+            self._ensure_not_busy(run_id)
+            self._ensure_room()
+            path = self._plan_path(name)
+            if path is None:
+                raise JobError(f"작업 폴더에 {name} 가 없거나 안전하지 않은 파일입니다.")
+            text = content.replace("\r\n", "\n").replace("\r", "\n")
+            if not text.strip():
+                raise JobError("내용이 비어 있습니다.")
+            if len(text) > MAX_PLAN:
+                raise JobError(f"내용이 너무 깁니다({MAX_PLAN}자 이하).")
+            old = path.read_text(encoding="utf-8").replace("\r\n", "\n")
+            if text == old:
+                raise JobError("바뀐 내용이 없습니다. 그냥 승인하세요.")
+            diff = list(difflib.unified_diff(old.splitlines(), text.splitlines(), f"{name} (원본)", f"{name} (수정)", lineterm=""))
+            added = sum(1 for x in diff if x.startswith("+") and not x.startswith("+++"))
+            removed = sum(1 for x in diff if x.startswith("-") and not x.startswith("---"))
+            tmp = path.with_suffix(path.suffix + ".tmp")
+            tmp.write_text(text, encoding="utf-8", newline="\n")
+            tmp.replace(path)
+            record_path = run_dir / "plan-edits.json"
+            records: list = []
+            try:
+                loaded = json.loads(record_path.read_text(encoding="utf-8"))
+                records = loaded if isinstance(loaded, list) else []
+            except (OSError, ValueError):
+                pass
+            records.append({"at": datetime.now().isoformat(timespec="seconds"), "file": name, "gate": pending["gate"], "stage": pending.get("stage"),
+                            "added": added, "removed": removed, "diff": "\n".join(diff[:400])})
+            record_path.write_text(json.dumps(records, ensure_ascii=False, indent=1), encoding="utf-8", newline="\n")
+            answer = f"approved — 사용자가 {name} 을 직접 수정했다(+{added} -{removed}줄). {name} 의 현재 내용이 최종 계획이므로 그대로 따른다."
             self._submit(run_id, "gate", self._base("resume", run_id, run_dir) + ["--gate-answer", f"{pending['gate']}={answer}"])
 
     def resume(self, run_id: str) -> None:

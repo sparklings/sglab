@@ -39,7 +39,7 @@ sglab simulate / explore <루트>
 
 세 가지 모두 **검증을 통과한 팩토리만** 다룬다. `simulate`·`explore` 는 에이전트를 실행하지 않고, `extends`(공유 blueprint)는 내려받지 않으므로 `unsupported` 로 멈춘다.
 실행 의미(전이 선택, 게이트, 상한, 중첩 scope, 정책, 탐색)는 [decisions.md](decisions.md) 의 D19~D25 다.
-`sglab run` 은 `runtime.simulate` 에 `Executor`(`executor.AgentExecutor`)를 꽂아 쓴다. 시나리오 대신 에이전트가 분기를 고르고 사람이 게이트에 응답하며, `agent.call_agent` 가 `claude -p` 를 한 번 실행한다. 규칙은 D26~D47 이다.
+`sglab run` 은 `runtime.simulate` 에 `Executor`(`executor.AgentExecutor`)를 꽂아 쓴다. 시나리오 대신 에이전트가 분기를 고르고 사람이 게이트에 응답하며, `agent.call_agent` 가 `claude -p` 를 한 번 실행한다. 규칙은 D26~D48 이다.
 
 ## 모듈별 책임
 

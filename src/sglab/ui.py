@@ -43,6 +43,8 @@ button{padding:7px 14px;border:0;border-radius:6px;background:var(--acc);color:#
 .action.running .lbl{color:var(--acc)}.action.done .lbl{color:var(--ok)}
 .action.failed,.action.stopped{border-color:var(--bad)}.action.failed .lbl,.action.stopped .lbl{color:var(--bad)}
 .meta{color:var(--mut);font-size:12px}
+.gate .feedback{margin-top:12px}.gate .feedback button{margin-top:6px}.planedit{margin-top:12px}
+textarea.code{font:13px/1.6 ui-monospace,Consolas,monospace;min-height:320px;white-space:pre;overflow:auto}
 .md{line-height:1.75;font-size:15px;word-break:break-word}.md h3{font-size:18px;margin:18px 0 8px;padding-bottom:4px;border-bottom:1px solid var(--line)}
 .md h4{font-size:16px;margin:16px 0 6px}.md h5,.md h6{font-size:14px;margin:12px 0 4px;color:var(--mut)}.md p{margin:8px 0}
 .md ul,.md ol{margin:6px 0;padding-left:24px}.md li{margin:3px 0}.md hr{border:0;border-top:1px solid var(--line);margin:14px 0}
@@ -118,15 +120,35 @@ def _new_request_form(token: str, workdir: str) -> str:
     )
 
 
-def _gate_form(token: str, run_id: str, gate: dict) -> str:
-    return (
-        '<div class="panel">'
+def _gate_form(token: str, run_id: str, gate: dict, plan: dict | None = None) -> str:
+    """승인 버튼, 수정 요청(피드백) 폼, 계획 문서를 직접 고치는 폼(D48)."""
+    tok = f'<input type="hidden" name="token" value="{esc(token)}">'
+    action = f'/ui/runs/{esc(run_id)}/gate'
+    revise = "revise" in str(gate.get("outputs", ""))
+    prefix = '<input type="hidden" name="prefix" value="revise: ">' if revise else ""
+    html_ = (
+        '<div class="panel gate">'
         f'<b>{esc(gate.get("gate"))}</b> <span class="mut">(stage {esc(gate.get("stage"))}, 실행 <a href="/runs/{esc(run_id)}">{esc(run_id)}</a>'
         + (f', 대기 시작 {esc(gate["waitingSince"])}' if gate.get("waitingSince") else "") + ')</span>'
         f'<div class="md">{render_md(gate.get("prompt"))}</div><p class="mut">기대하는 응답: {esc(gate.get("outputs"))}</p>'
-        f'<form method="post" action="/ui/runs/{esc(run_id)}/gate" class="row"><input type="hidden" name="token" value="{esc(token)}">'
-        '<input type="text" name="answer" value="approved" maxlength="2000" required><button type="submit">응답 보내기</button></form></div>'
+        f'<form method="post" action="{action}" style="display:inline">{tok}<input type="hidden" name="answer" value="approved">'
+        '<button type="submit">✓ 승인</button></form>'
+        f'<form method="post" action="{action}" class="feedback">{tok}{prefix}'
+        f'<textarea name="answer" rows="3" maxlength="2000" required placeholder="{"고칠 점을 적어 보내면 이 단계를 다시 합니다" if revise else "거부 사유를 적으세요"}"></textarea>'
+        f'<button type="submit" class="sec">{"수정 요청 보내기" if revise else "거부하기"}</button></form>'
     )
+    if plan:
+        html_ += (
+            f'<details class="planedit"><summary>{esc(plan["file"])} 를 직접 고치기</summary>'
+            f'<form method="post" action="/ui/runs/{esc(run_id)}/plan">{tok}'
+            f'<textarea name="content" rows="26" class="code" spellcheck="false" required>{esc(plan["content"])}</textarea>'
+            f'<p class="mut">저장하면 작업 폴더의 {esc(plan["file"])} 를 이 내용으로 바꾸고(원본과의 차이는 기록에 남음) 곧바로 승인합니다. '
+            '이후 단계의 에이전트는 수정본을 따릅니다.</p>'
+            '<button type="submit">수정본 저장하고 승인</button></form></details>'
+        )
+    elif gate.get("stage") == "spec":
+        html_ += f'<p class="mut"><a href="/runs/{esc(run_id)}">실행 화면</a>에서 SPEC.md 를 직접 고칠 수 있습니다.</p>'
+    return html_ + "</div>"
 
 
 def _gates_section(gates: list[dict], control: bool, token: str) -> str:
@@ -262,7 +284,8 @@ def _flow_panel(flow: dict | None) -> str:
         extra.append(f"현재 단계 {_dur(flow['stageElapsedSec'])}")
     extra.append(f"누적 비용 {money(flow.get('totalCost'))}")
     banner = (f'<div class="action {esc(act["kind"])}"><span class="lbl">{esc(_ACTION_LABEL.get(act["kind"], "상태"))}</span>'
-              f'<span>{esc(act["text"])}</span><span class="meta">{esc(" · ".join(extra))}</span></div>')
+              f'<span>{esc(act["text"])}</span>' + ('<a href="#gate">응답하러 가기 ↓</a>' if act["kind"] == "gate" else "")
+              + f'<span class="meta">{esc(" · ".join(extra))}</span></div>')
     steps = []
     for s in flow["stages"]:
         detail = " · ".join(x for x in (
@@ -288,7 +311,7 @@ def run_page(detail: dict, *, control: bool, token: str, msg: str | None = None)
         review = next((x for x in reversed(detail.get("steps") or []) if x.get("stage") == gate.get("stage") and (x.get("run") or {}).get("summary")), None)
         if review:
             parts.append(f'<h2>검토할 내용 <span class="mut">({esc(gate.get("stage"))} 결과)</span></h2><div class="panel md">{render_md(review["run"]["summary"])}</div>')
-        parts.append("<h2>응답을 기다리는 게이트</h2>" + (_gate_form(token, r["id"], gate) if control
+        parts.append('<h2 id="gate">응답을 기다리는 게이트</h2>' + (_gate_form(token, r["id"], gate, detail.get("plan")) if control
                                                       else f'<div class="panel">{esc(gate.get("gate"))}: {esc(gate.get("prompt"))}<p class="mut">읽기 전용 모드입니다.</p></div>'))
     elif control and not running and status not in ("completed", "gate-pending"):
         parts.append(f'<form method="post" action="/ui/runs/{esc(r["id"])}/resume"><input type="hidden" name="token" value="{esc(token)}">'

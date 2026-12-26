@@ -35,6 +35,7 @@ from .preview import PreviewManager
 from .runs import _log_files, _read_json, list_runs, summarize_run
 
 MAX_BODY = 65536
+PLAN_MAX_BODY = 1_048_576  # 계획 문서(SPEC.md)를 폼으로 보내면 한글이 퍼센트 인코딩돼 커진다(D48)
 CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
 
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
@@ -108,7 +109,7 @@ def _detail(log_dir: Path, run_id: str, jobs: JobManager | None) -> dict | None:
     return {"run": summarize_run(d).to_dict(), "meta": _read_json(d / "meta.json"), "steps": steps,
             "logs": [p.name for _, _, _, p in _log_files(d)], "running": bool(jobs and jobs.is_running(run_id)),
             "pendingGate": result.get("pendingGate") if isinstance(result.get("pendingGate"), dict) else None, "progress": _progress(d),
-            "flow": compute_flow(d, running=bool(jobs and jobs.is_running(run_id)))}
+            "flow": compute_flow(d, running=bool(jobs and jobs.is_running(run_id))), "plan": jobs.plan_info(run_id) if jobs else None}
 
 
 def route(log_dir: Path, target: str, jobs: JobManager | None = None, preview: PreviewManager | None = None) -> tuple[int, object]:
@@ -142,7 +143,13 @@ def route(log_dir: Path, target: str, jobs: JobManager | None = None, preview: P
         if d is None:
             return 404, {"error": "그런 실행 기록이 없습니다"}
         if len(rest) == 2:
-            return 200, _detail(log_dir, rest[1], jobs)
+            detail = _detail(log_dir, rest[1], jobs)
+            if detail and detail.get("plan"):
+                detail["plan"] = {"file": detail["plan"]["file"]}  # 본문은 /plan 으로만 준다
+            return 200, detail
+        if len(rest) == 3 and rest[2] == "plan":
+            info = jobs.plan_info(rest[1]) if jobs else None
+            return (200, info) if info else (404, {"error": "고칠 수 있는 계획 문서가 없습니다"})
         if len(rest) == 3 and rest[2] == "progress":
             try:
                 n = min(500, max(1, int(query["lines"][0]))) if "lines" in query else 40
@@ -239,11 +246,12 @@ def make_server(log_dir: Path, host: str = "127.0.0.1", port: int = 3944, *, job
                 length = int(self.headers.get("Content-Length", "0"))
             except ValueError:
                 length = -1
-            if length < 0 or length > MAX_BODY:
+            limit = PLAN_MAX_BODY if urlsplit(self.path).path.rstrip("/").endswith("/plan") else MAX_BODY
+            if length < 0 or length > limit:
                 if length > 0:
                     self.rfile.read(min(length, 1_000_000))  # 보내던 쪽이 연결 오류를 보지 않게 일부를 비우고 닫는다
                 self.close_connection = True
-                return self._json(413, {"error": f"본문이 너무 큽니다({MAX_BODY}바이트 이하)"})
+                return self._json(413, {"error": f"본문이 너무 큽니다({limit}바이트 이하)"})
             origin = self.headers.get("Origin")
             if origin and urlsplit(origin).netloc != self.headers.get("Host", ""):
                 self._drain()
@@ -281,10 +289,15 @@ def make_server(log_dir: Path, host: str = "127.0.0.1", port: int = 3944, *, job
                     run_id = jobs.start(str(data.get("request", "")))
                     queued = any(q["runId"] == run_id for q in jobs.queue_info())
                     return self._json(201, {"id": run_id, "queued": queued}) if segs[0] == "api" else self._see_other(_redirect_target(run_id, None))
-                if len(segs) == 4 and segs[0] in ("api", "ui") and segs[1] in ("runs",) and segs[3] in ("gate", "resume", "cancel"):
+                if len(segs) == 4 and segs[0] in ("api", "ui") and segs[1] in ("runs",) and segs[3] in ("gate", "resume", "cancel", "plan"):
                     run_id = segs[2]
                     if segs[3] == "gate":
-                        jobs.answer_gate(run_id, str(data.get("answer", "")))
+                        answer = str(data.get("answer", ""))
+                        if answer.strip() and data.get("prefix") == "revise: ":  # 수정 요청 폼(허용한 접두어만)
+                            answer = "revise: " + answer.strip()
+                        jobs.answer_gate(run_id, answer)
+                    elif segs[3] == "plan":
+                        jobs.edit_plan(run_id, str(data.get("content", "")))
                     elif segs[3] == "cancel":
                         how = jobs.cancel(run_id)
                         if segs[0] == "api":
