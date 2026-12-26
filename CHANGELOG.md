@@ -12,6 +12,7 @@
 - release: `--log-dir` 가 상대 경로일 때 `git archive` 가 작업 폴더 기준으로 해석되어 아카이브 생성이 실패하던 것을 절대 경로로 고쳤다(E6 에서 발견, 회귀 테스트 추가). 실패한 시도가 태그를 남기는 비원자성은 todo N4 에 기록.
 
 ### Added
+- 릴리즈 노트 길이 정리(D60 보강): 변경 이력 머리말은 600자, 스펙·구현·검토 섹션은 240자로 줄이고 `…` 로 표시한다. release_approval 프롬프트에도 600자 이내를 명시. P4 실측에서 항목이 천 자를 넘던 문제를 고쳤다.
 - 일반화 실측(P4): 서로 의존하는 연속 변경 3건(`--format` → `--output` → `--stats`, 출력 계약 변경 포함)과 큰 코드베이스(합성 5,699줄) 버그 수정이 모두 첫 시도에 완료·verify 통과, 합계 $3.56. bump 제안 4건 타당. 약점: 릴리즈 노트가 김([docs/p4-measurements.md](docs/p4-measurements.md)). 합성 코드베이스 생성기 `tools/make_big_fixture.py` 추가.
 - 릴리즈 완성도(P3, D60): 버전 올림 규칙(`v0.N` minor / `v0.N.P` patch, release_approval 의 제안을 사람이 `approved patch|minor` 로 바꿀 수 있음), 릴리즈 노트를 스펙·구현·검토·점검·회귀 경고 기록에서 모아 변경 이력에 기록, 최신 릴리즈를 되돌리는 `sglab release-cancel`(되돌림 커밋, 태그는 `canceled/` 로). 배포는 범위 밖으로 확정.
 - 비용 집계 정확도(P2, D59): 실패·타임아웃 호출의 비용을 아는 만큼 총 비용에 넣고(모르면 `알 수 없음`으로 두고 평균으로 추정해 한도 판단·화면에만 쓴다), 오류 기록에 `costUsd`·`partialUsage` 를 남기며 이어하기가 이를 이어받는다. 비용 상한을 넘겼으면 메시지·요약(`overshootUsd`)에 초과폭을 밝힌다. 재실측: `--max-cost 0.3` → $0.3987·초과 $0.0987 표시, 타임아웃 호출은 $0.00 대신 실패 1건·부분 토큰·추정 $0.1286([docs/p2-measurements.md](docs/p2-measurements.md)).
