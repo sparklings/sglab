@@ -24,7 +24,7 @@ from .explore import DEFAULT_LIMIT, explore
 from .deliverable import GitError, ensure_repo, head, snapshot
 from .jobs import ControlConfig, JobManager
 from .preview import PreviewManager
-from .server import LOOPBACK, make_server
+from .server import LOOPBACK, make_server, model_unset
 from .release import ReleaseError, cancel_release
 from .runs import RECORD_SCHEMA_VERSION, format_runs, list_runs, plan_prune, prune
 from .runtime import DEFAULT_MAX_STEPS, POLICIES, Scenario, ScenarioError, load_blueprint, simulate
@@ -138,7 +138,8 @@ def _confirm_run(args: argparse.Namespace, config: AgentConfig, resume_dir: Path
         f"  팩토리:      {args.root.resolve()}\n"
         + (f"  에이전트:    {describe(profile)}  (프로필 {profile.name})\n" if profile else "")
         + f"  작업 폴더:   {config.workdir}  (파일 도구는 이 폴더 밖을 읽거나 쓸 수 없다)\n"
-        f"  권한 모드:   {config.permission_mode}  (도구는 worker 역할별로 제한, Bash 는 implement 의 pytest·uv sync 와 review 의 pytest 만)\n"
+        + ("" if config.model else "  모델:        미지정 — CLI 기본 모델로 돌아 가장 비싼 모델일 수 있다(같은 요청이 3~4배 비싼 일이 있었다). --model 로 고정을 권장한다\n")
+        + f"  권한 모드:   {config.permission_mode}  (도구는 worker 역할별로 제한, Bash 는 implement 의 pytest·uv sync 와 review 의 pytest 만)\n"
         f"  제한:        stage 당 {config.timeout_s}초, 전체 방문 {args.max_steps}회, {cost}{extra}\n"
         f"  기록:        {args.log_dir.resolve()}",
         file=sys.stderr,
@@ -429,6 +430,8 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     if not 1 <= args.preview_port <= 65535 or args.preview_port == args.port:
         print("--preview-port 는 1~65535 이고 --port 와 달라야 합니다.", file=sys.stderr)
         return 2
+    if jobs is not None and model_unset(jobs):
+        print("경고: 모델이 지정되지 않았습니다. 웹에서 시작하는 실행은 CLI 기본 모델로 돌아 비용이 크게 달라질 수 있습니다(--model 또는 설정의 활성 프로필로 고정).", file=sys.stderr)
     preview_dir = jobs.config.workdir if jobs else args.workdir
     args.log_dir.mkdir(parents=True, exist_ok=True)
     preview = PreviewManager(preview_dir, args.preview_port, log_path=args.log_dir / "preview.log")

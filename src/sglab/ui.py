@@ -293,13 +293,21 @@ def _metrics_section(runs: list[dict]) -> str:
     )
 
 
-def _new_request_form(token: str, workdir: str) -> str:
+def _model_warning(model_unset: bool) -> str:
+    if not model_unset:
+        return ""
+    return ('<p class="warn"><b>모델이 지정되지 않았습니다.</b> CLI 기본 모델로 실행되며 가장 비싼 모델일 수 있습니다(같은 요청이 3~4배 비싼 일이 있었다). '
+            "<code>sglab serve --control --model ...</code> 나 설정의 활성 프로필에 모델을 정하세요.</p>")
+
+
+def _new_request_form(token: str, workdir: str, model_unset: bool = False) -> str:
     return (
         '<h2>새 요청</h2><div class="panel"><form method="post" action="/ui/run">'
         f'<input type="hidden" name="token" value="{esc(token)}">'
         '<textarea name="request" data-key="request" rows="3" maxlength="4000" required placeholder="예: 목록 화면 맨 위에 전체 항목 개수를 표시해줘"></textarea>'
         '<p class="warn">에이전트가 <b>사용자 계정 권한</b>으로 작업 폴더에서 실행되며 비용이 듭니다(격리 없음). '
         f"작업 폴더: {esc(workdir)}</p>"
+        + _model_warning(model_unset) +
         '<button type="submit">실행 시작</button></form></div>'
     )
 
@@ -473,11 +481,11 @@ def _preview_section(preview: dict | None, control: bool, token: str) -> str:
 
 
 def dashboard(runs: list[dict], gates: list[dict], releases: list[dict], *, control: bool, token: str, workdir: str = "", msg: str | None = None,
-              queue: list[dict] | None = None, preview: dict | None = None) -> str:
+              queue: list[dict] | None = None, preview: dict | None = None, model_unset: bool = False) -> str:
     busy = any(r.get("running") for r in runs) or bool(queue) or (preview or {}).get("state") == "starting"
     body = (
         _header(control) + "<main>" + _flash(msg) + _alerts_banner(runs) + _stats(runs, releases) + _metrics_section(runs)
-        + (_new_request_form(token, workdir) if control else '<p class="mut">읽기 전용입니다. 웹에서 실행하려면 <code>sglab serve --control</code> 로 시작하세요.</p>')
+        + (_new_request_form(token, workdir, model_unset) if control else '<p class="mut">읽기 전용입니다. 웹에서 실행하려면 <code>sglab serve --control</code> 로 시작하세요.</p>')
         + _preview_section(preview, control, token) + _gates_section(gates, control, token) + _queue_section(queue or [], control, token) + "<h2>실행</h2>" + _runs_table(runs) + "<h2>릴리즈</h2>" + _releases_table(releases, control, token) + "</main>"
     )
     return page("sglab 대시보드", body, refresh=4 if busy else None)

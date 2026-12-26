@@ -129,6 +129,20 @@ def _listing(log_dir: Path, jobs: JobManager | None, limit: int | None = None) -
     return out
 
 
+def model_unset(jobs: JobManager | None) -> bool:
+    """실행 제어에서 돌릴 모델이 정해지지 않았나(서버 인자도 활성 프로필도 모델이 없음). 제어가 꺼져 있으면 경고할 일이 없다."""
+    if jobs is None:
+        return False
+    if jobs.config.model:
+        return False
+    try:
+        s = load_settings()
+        prof = s.profiles.get(s.active)
+    except SettingsError:
+        return False  # 설정을 못 읽으면 알 수 없다(실행 시 거부된다)
+    return not (prof and prof.model)
+
+
 def settings_view() -> dict:
     """설정 화면·API 용. 키 값은 담지 않고 환경 변수가 설정되어 있는지만 담는다(D52)."""
     s = load_settings()
@@ -266,7 +280,7 @@ def make_server(log_dir: Path, host: str = "127.0.0.1", port: int = 3944, *, job
             if parts.path == "/":
                 runs = _listing(log_dir, jobs)
                 return self._html(200, ui.dashboard(runs, _gates(log_dir, jobs), _releases(log_dir, jobs.config.workdir if jobs else None), queue=jobs.queue_info() if jobs else [], control=control, token=secret if control else "",
-                                                    workdir=workdir, msg=msg, preview=preview.status() if preview else None))
+                                                    workdir=workdir, msg=msg, preview=preview.status() if preview else None, model_unset=model_unset(jobs)))
             if len(segs) == 2 and segs[0] == "runs":
                 detail = _detail(log_dir, segs[1], jobs)
                 if detail is not None:

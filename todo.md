@@ -180,6 +180,6 @@
 
 ## 9. 다음 세션 시작 가이드
 
-1. `uv run pytest -q`(전체 점검 때 795 통과, 이후 probe 테스트 10건 추가), `uv run sglab validate factory` 와 `templates/memo-app`(진단 0건).
+1. `uv run pytest -q`(814 통과, 2 건너뜀), `uv run sglab validate factory` 와 `templates/memo-app`(진단 0건).
 2. **P4 의 남은 것**(Python·uv 밖 결과물·실제 코드베이스는 사용자 결정 필요) 또는 **P5(운영·관측)** 를 시작한다.
 3. 실제 에이전트 실행 전에 총액 상한을 사용자에게 알린다.

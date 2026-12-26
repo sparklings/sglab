@@ -395,6 +395,16 @@ class TestCli:
         assert len(log.read_text(encoding="utf-8").splitlines()) == 2
         assert (tmp_path / "ws").is_dir()
 
+    def test_warns_when_model_is_not_pinned(self, tmp_path, stub, capsys):
+        stub(SHORT)
+        assert main(cli(tmp_path, "--yes", "--format", "json")) == 0
+        assert "미지정 — CLI 기본 모델" in capsys.readouterr().err
+
+    def test_no_model_warning_when_model_is_given(self, tmp_path, stub, capsys):
+        stub(SHORT)
+        assert main(cli(tmp_path, "--yes", "--format", "json", "--model", "claude-sonnet-5-5")) == 0
+        assert "미지정 — CLI 기본 모델" not in capsys.readouterr().err
+
     def test_completed_run_commits_deliverable_and_tags_it(self, tmp_path, stub, capsys):
         stub(SHORT)
         ws = tmp_path / "ws"
