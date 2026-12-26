@@ -31,6 +31,7 @@ from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
 from . import ui
 from .flow import compute_flow
+from .metrics import compute_alerts, compute_metrics
 from .connectivity import check_connection, detect_agents_cached
 from .jobs import JobBusy, JobError, JobManager
 from .preview import PreviewManager
@@ -75,7 +76,8 @@ def _gates(log_dir: Path, jobs: JobManager | None = None) -> list[dict]:
             continue
         result = _read_json(Path(r.log_dir) / "run.json")
         pending = result.get("pendingGate") if isinstance(result.get("pendingGate"), dict) else None
-        m = _GATE_MSG.search(str(result.get("message", "")))
+        legacy = result.get("schemaVersion") is None  # 구조화된 pendingGate 가 없던 옛 기록만 멈춤 메시지에서 뽑는다(D61)
+        m = _GATE_MSG.search(str(result.get("message", ""))) if legacy and not pending else None
         gate, stage = (pending["gate"], pending["stage"]) if pending else ((m.group(1), m.group(2)) if m else (None, None))
         if gate:
             since = datetime.fromtimestamp((Path(r.log_dir) / "run.json").stat().st_mtime).isoformat(timespec="seconds")
@@ -164,6 +166,9 @@ def route(log_dir: Path, target: str, jobs: JobManager | None = None, preview: P
         return 200, _gates(log_dir, jobs)
     if rest == ["releases"]:
         return 200, _releases(log_dir)
+    if rest == ["metrics"]:
+        runs = _listing(log_dir, jobs)
+        return 200, {"metrics": compute_metrics(runs), "alerts": compute_alerts(runs)}
     if len(rest) >= 2 and rest[0] == "runs":
         d = _run_dir(log_dir, rest[1])
         if d is None:

@@ -26,7 +26,7 @@ from .jobs import ControlConfig, JobManager
 from .preview import PreviewManager
 from .server import LOOPBACK, make_server
 from .release import ReleaseError, cancel_release
-from .runs import format_runs, list_runs, plan_prune, prune
+from .runs import RECORD_SCHEMA_VERSION, format_runs, list_runs, plan_prune, prune
 from .runtime import DEFAULT_MAX_STEPS, POLICIES, Scenario, ScenarioError, load_blueprint, simulate
 from .settings import Profile, SettingsError, describe, load as load_settings, remove as remove_profile, resolve, save as save_settings, upsert, use as use_profile
 from .validate import validate_factory
@@ -253,7 +253,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
                 raise ScenarioError(f"이미 기록이 있는 실행 이름입니다: {log_dir}. 이어하려면 --resume 을 쓰세요.")
             log_dir.mkdir(parents=True, exist_ok=True)
             (log_dir / "meta.json").write_text(json.dumps({
-                "root": str(args.root.resolve()), "request": request.strip(), "workdir": str(workdir),
+                "schemaVersion": RECORD_SCHEMA_VERSION, "root": str(args.root.resolve()), "request": request.strip(), "workdir": str(workdir),
                 "permissionMode": permission_mode, "model": model, "stageTimeout": stage_timeout,
                 "startedAt": datetime.now().isoformat(timespec="seconds"), "factoryHash": fingerprint, "baseCommit": base_commit,
                 "maxCost": max_cost, "retries": retries, "maxVerifyFailures": max_vf, "maxReviewRounds": max_rr, "gateTimeout": gate_timeout,
@@ -283,6 +283,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         payload["gateAnswers"] = gate_answers  # 사람이 아니라 미리 지정한 응답이 있었음을 결과에 남긴다
     for name, left in executor.unused_gate_answers().items():
         print(f"경고: 게이트 '{name}' 의 미리 지정한 응답 {len(left)}개를 쓰지 않았습니다(이름 오타?).", file=sys.stderr)
+    payload["schemaVersion"] = RECORD_SCHEMA_VERSION
     (log_dir / "run.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
     if args.format == "json":
         _print_json(payload)

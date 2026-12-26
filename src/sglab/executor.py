@@ -27,6 +27,7 @@ from .backends import call_backend
 from .context import as_dict
 from .loader import load_factory
 from .release import BUMPS, make_release
+from .runs import RECORD_SCHEMA_VERSION
 from .runtime import ExecutionStop, ScenarioError, StageContext, StageOutcome
 from .verify import run_verify
 
@@ -303,13 +304,11 @@ class AgentExecutor:
         text = str(data.get("summary") or result.text).strip()
         if ask_next and role == "review":  # 수정 요청(이미 지나온 stage 로 되돌아감)이 상한에 닿으면 멈춘다(D58)
             picked = data.get("next")
-            seen: set[str] = set()
-            rejected = 0
-            for s in ctx.history:  # 각 리뷰가 그 시점까지 지나온 stage 로 되돌아갔으면 수정 요청 한 번
-                if s.stage == ctx.name and s.chosen in seen:
-                    rejected += 1
-                seen.add(s.stage)
-            if isinstance(picked, str) and picked in seen:
+            order = [s.stage for s in ctx.history]
+            first_review = order.index(ctx.name) if ctx.name in order else len(order)
+            upstream = {s for s in order[:first_review]}  # 처음 리뷰하기 전에 지나온 stage 로 돌아가는 것이 수정 요청이다(앞으로 가는 verify 등은 아니다)
+            rejected = sum(1 for s in ctx.history if s.stage == ctx.name and s.chosen in upstream)
+            if isinstance(picked, str) and picked in upstream:
                 rejected += 1
                 if rejected >= self.max_review_rounds:
                     raise ExecutionStop("review-limit", f"리뷰가 수정 요청을 {rejected}번 해서 멈췄습니다(상한 {self.max_review_rounds}). 같은 지적이 반복되면 요청이나 환경을 사람이 확인해야 합니다. 마지막 리뷰:\n{text}")
@@ -614,7 +613,7 @@ class AgentExecutor:
         self._seq += 1
         n = self._seq
         self.log_dir.mkdir(parents=True, exist_ok=True)
-        data = {"stage": ctx.name, "worker": ctx.worker, "kind": kind, **payload}
+        data = {"schemaVersion": RECORD_SCHEMA_VERSION, "stage": ctx.name, "worker": ctx.worker, "kind": kind, **payload}
         (self.log_dir / f"{n:02d}-{ctx.name}-{kind}.json").write_text(
             json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n"
         )

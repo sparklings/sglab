@@ -11,6 +11,7 @@ import html
 import json
 
 from .md import render as render_md
+from .metrics import RECENT, compute_alerts, compute_metrics
 
 STYLE = """
 :root{color-scheme:light dark;--bg:#f6f7f9;--fg:#1c2330;--mut:#667085;--card:#fff;--line:#e3e6eb;--acc:#2f5fd0;--ok:#1a7f4b;--bad:#b42318;--warn:#b54708}
@@ -30,6 +31,8 @@ tr:last-child td{border-bottom:0}.mut{color:var(--mut)}.num{text-align:right;whi
 textarea,input[type=text]{width:100%;padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg);font:inherit}
 button{padding:7px 14px;border:0;border-radius:6px;background:var(--acc);color:#fff;font:inherit;cursor:pointer}button.sec{background:transparent;color:var(--acc);border:1px solid var(--acc)}
 .btn{display:inline-block;padding:7px 14px;border-radius:6px;background:var(--acc);color:#fff;text-decoration:none}
+.alerts{padding:10px 14px;border-radius:6px;background:var(--card);border:1px solid var(--bad);margin-bottom:14px}.alerts ul{margin:6px 0 0;padding-left:18px}
+.trend{display:flex;gap:6px;align-items:flex-end;height:70px}.tbar{flex:1;height:100%;display:flex;align-items:flex-end}.tbar i{display:block;width:100%;border-radius:3px 3px 0 0}.tbar i.ok{background:var(--ok)}.tbar i.bad{background:var(--bad)}
 .flash{padding:9px 12px;border-radius:6px;background:var(--card);border:1px solid var(--warn);margin-bottom:14px}.warn{color:var(--warn);font-size:12px}
 
 .flow{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 4px;padding:0;list-style:none}
@@ -249,6 +252,46 @@ def _stats(runs: list[dict], releases: list[dict]) -> str:
     return '<div class="cards">' + "".join(f'<div class="card"><b>{esc(v)}</b><span>{esc(k)}</span></div>' for v, k in cards) + "</div>"
 
 
+def _alerts_banner(runs: list[dict]) -> str:
+    """최근 실행 중 실패로 멈춘 것을 화면 맨 위에 알린다(D61). 모두 이스케이프한다."""
+    alerts = compute_alerts(runs)
+    if not alerts:
+        return ""
+    items = "".join(
+        f'<li><a href="/runs/{esc(a["runId"])}">{esc(a["runId"])}</a> {badge(a["status"])} {esc(a["hint"])}'
+        + (f'<div class="path">{esc(a["detail"])}</div>' if a["detail"] else "") + "</li>"
+        for a in alerts
+    )
+    return f'<div class="alerts"><b>주의가 필요한 실행 {len(alerts)}건</b> <span class="mut">(최근 {RECENT}개 중)</span><ul>{items}</ul></div>'
+
+
+def _ratio_text(r: dict) -> str:
+    return "-" if not r["of"] else f'{r["count"]}/{r["of"]} ({round(r["count"] / r["of"] * 100)}%)'
+
+
+def _metrics_section(runs: list[dict]) -> str:
+    m = compute_metrics(runs)
+    if not m["runs"]:
+        return ""
+    cards = [
+        (_ratio_text(m["completion"]), "완료율(끝난 실행 중)"), (_ratio_text(m["reviewRejection"]), "리뷰 수정 요청이 있던 실행"),
+        (_ratio_text(m["verifyFailure"]), "verify 실패가 있던 실행"), (_ratio_text(m["regressionWarning"]), "회귀 경고가 있던 실행"),
+        (m["failedCallRuns"], "실패한 호출이 있던 실행"),
+    ]
+    trend = m["costTrend"]
+    top = max((t["cost"] for t in trend), default=0) or 1
+    bars = "".join(
+        f'<a class="tbar" href="/runs/{esc(t["id"])}" title="{esc(t["id"])} {esc(t["status"])} {money(t["cost"])}">'
+        f'<i style="height:{max(3, round(t["cost"] / top * 100))}%" class="{"ok" if t["status"] == "completed" else "bad"}"></i></a>'
+        for t in trend
+    )
+    legacy = f'<p class="mut">스키마 버전이 없는 옛 기록 {m["legacyRecords"]}건(일부 지표가 비어 있을 수 있음)</p>' if m["legacyRecords"] else ""
+    return (
+        "<h2>운영 지표</h2><div class=\"cards\">" + "".join(f'<div class="card"><b>{esc(v)}</b><span>{esc(k)}</span></div>' for v, k in cards) + "</div>"
+        f'<h2>실행별 비용 추이 <span class="mut">(최근 {len(trend)}개, 오래된 것부터, 초록=완료)</span></h2><div class="trend">{bars}</div>{legacy}'
+    )
+
+
 def _new_request_form(token: str, workdir: str) -> str:
     return (
         '<h2>새 요청</h2><div class="panel"><form method="post" action="/ui/run">'
@@ -287,6 +330,9 @@ def _gate_form(token: str, run_id: str, gate: dict, plan: dict | None = None) ->
         f'<form method="post" action="{action}" class="feedback">{tok}{prefix}'
         f'<textarea name="answer" data-key="feedback" rows="3" maxlength="2000" required placeholder="{"막힌 문제를 푸는 방법을 적어 보내면 이 단계를 다시 합니다" if blocked else "고칠 점을 적어 보내면 이 단계를 다시 합니다" if revise else "거부 사유를 적으세요"}"></textarea>'
         f'<button type="submit" class="sec">{"지시 보내고 다시 시도" if blocked else "수정 요청 보내기" if revise else "거부하기"}</button></form>'
+        + ("".join(f'<form method="post" action="{action}" style="display:inline">{tok}<input type="hidden" name="answer" value="approved {b}">'
+                   f'<button type="submit" class="sec" title="버전 올림을 직접 지정">✓ 승인 ({b})</button></form>' for b in ("patch", "minor"))
+           if gate.get("gate") == "release_signoff" else "")
         + (f'<form method="post" action="{action}" style="display:inline">{tok}<input type="hidden" name="answer" value="abort">'
            '<button type="submit" class="sec">중단하기</button></form>' if blocked else "")
     )
@@ -387,7 +433,7 @@ def dashboard(runs: list[dict], gates: list[dict], releases: list[dict], *, cont
               queue: list[dict] | None = None, preview: dict | None = None) -> str:
     busy = any(r.get("running") for r in runs) or bool(queue) or (preview or {}).get("state") == "starting"
     body = (
-        _header(control) + "<main>" + _flash(msg) + _stats(runs, releases)
+        _header(control) + "<main>" + _flash(msg) + _alerts_banner(runs) + _stats(runs, releases) + _metrics_section(runs)
         + (_new_request_form(token, workdir) if control else '<p class="mut">읽기 전용입니다. 웹에서 실행하려면 <code>sglab serve --control</code> 로 시작하세요.</p>')
         + _preview_section(preview, control, token) + _gates_section(gates, control, token) + _queue_section(queue or [], control, token) + "<h2>실행</h2>" + _runs_table(runs) + "<h2>릴리즈</h2>" + _releases_table(releases) + "</main>"
     )

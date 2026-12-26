@@ -252,6 +252,15 @@ class TestStuckProtection:
         trace = run(make(tmp_path, FakeAgent({**FULL, "work:review": two_rejections})))
         assert trace.status == "completed"
 
+    def test_forward_review_after_a_verify_failure_is_not_a_rejection(self, tmp_path):
+        class FlakyVerify(FakeTools):  # 첫 verify 만 실패한다
+            def verify(self, wd):
+                self.passed = bool(self.verifies)
+                return super().verify(wd)
+        agent = FakeAgent({**FULL, "work:review": [{"summary": "통과", "next": "verify"}, {"summary": "통과", "next": "verify"}]})
+        trace = run(make(tmp_path, agent, tools=FlakyVerify(), max_review_rounds=1))
+        assert trace.status == "completed"  # review → verify 는 앞으로 가는 것이다(verify 가 이미 방문됐어도 수정 요청이 아니다)
+
     def test_limit_must_be_positive(self, tmp_path):
         with pytest.raises(ValueError):
             make(tmp_path, FakeAgent(FULL), max_review_rounds=0)

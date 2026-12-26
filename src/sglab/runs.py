@@ -14,6 +14,7 @@ from pathlib import Path
 
 _LOG_NAME = re.compile(r"^(\d+)-(.+)-(work|gate|decide)\.json$")
 REVIEW_STAGE = "review"  # 검토 결과(verdicts)를 모아 볼 stage 이름
+RECORD_SCHEMA_VERSION = 1  # 기록 파일(meta·run·호출 기록)의 형식 버전(D61). 없으면 0(옛 기록)으로 읽는다
 
 
 @dataclass
@@ -34,10 +35,20 @@ class RunSummary:
     release: str | None = None  # 릴리즈한 버전(v0.N), 없으면 None
     started_at: str = ""
     model: str = ""
+    # 운영 지표용(D61)
+    rejections: int = 0  # 리뷰가 이미 지나온 stage 로 되돌린(수정 요청) 횟수
+    verify_failures: int = 0
+    warnings: int = 0  # 마지막 verify 의 막지 않는 점검 실패(회귀 경고 등) 수
+    failed_calls: int = 0
+    overshoot: float = 0.0
+    message: str = ""
+    schema_version: int = 0
 
     def to_dict(self) -> dict:
         d = asdict(self)
         d["logDir"], d["newCost"], d["startedAt"] = d.pop("log_dir"), d.pop("new_cost"), d.pop("started_at")
+        d["verifyFailures"], d["failedCalls"] = d.pop("verify_failures"), d.pop("failed_calls")
+        d["overshootUsd"], d["schemaVersion"] = d.pop("overshoot"), d.pop("schema_version")
         return d
 
 
@@ -77,6 +88,23 @@ def call_index(d: Path) -> list[dict]:
     return out
 
 
+def _count_quality(s: RunSummary, steps: list[dict]) -> None:
+    """리뷰 반려·verify 실패·회귀 경고를 센다(D61)."""
+    order = [str(x.get("stage")) for x in steps]
+    upstream = set(order[:order.index(REVIEW_STAGE)]) if REVIEW_STAGE in order else set()  # 처음 리뷰하기 전에 지나온 stage 로 돌아가면 수정 요청
+    last_checks: list = []
+    for x in steps:
+        stage = x.get("stage")
+        if stage == REVIEW_STAGE and x.get("chosen") in upstream:
+            s.rejections += 1
+        data = (x.get("run") or {}).get("data") if isinstance(x.get("run"), dict) and x["run"].get("tool") == "verify" else None
+        if isinstance(data, dict):
+            if not data.get("passed", True):
+                s.verify_failures += 1
+            last_checks = data.get("checks") or []
+    s.warnings = sum(1 for c in last_checks if isinstance(c, dict) and not c.get("ok", True) and not c.get("blocking", True))
+
+
 def summarize_run(d: Path) -> RunSummary:
     meta, result = _read_json(d / "meta.json"), _read_json(d / "run.json")
     s = RunSummary(id=d.name, log_dir=str(d.resolve()), request=str(meta.get("request", "")),
@@ -92,6 +120,11 @@ def summarize_run(d: Path) -> RunSummary:
         s.calls = int(run.get("agentCalls", len(called)))
         s.cost = float(run.get("totalCostUsd") or 0.0)
         s.replayed = int(run.get("replayedCalls", 0))
+        s.failed_calls = int((run.get("failedCalls") or {}).get("count", 0)) if isinstance(run.get("failedCalls"), dict) else 0
+        s.overshoot = float(run.get("overshootUsd") or 0.0)
+        s.message = str(result.get("message") or "")
+        s.schema_version = int(result.get("schemaVersion") or 0)
+        _count_quality(s, [x for x in steps if isinstance(x, dict)])
         s.new_cost = run.get("newCostUsd")
         dv = result.get("deliverable") if isinstance(result.get("deliverable"), dict) else {}
         s.commit, s.tag = dv.get("commit"), dv.get("tag")
