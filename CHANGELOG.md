@@ -12,6 +12,7 @@
 - release: `--log-dir` 가 상대 경로일 때 `git archive` 가 작업 폴더 기준으로 해석되어 아카이브 생성이 실패하던 것을 절대 경로로 고쳤다(E6 에서 발견, 회귀 테스트 추가). 실패한 시도가 태그를 남기는 비원자성은 todo N4 에 기록.
 
 ### Added
+- 복잡한 요청 실측: 모순 요청·다기능 변경·구조 리팩터링 3건이 모두 `v0.3` 으로 완료·verify 통과([docs/m2-measurements.md](docs/m2-measurements.md)). 모순은 SPEC 에 가정을 적고 풀었으나 사람에게 묻지 않았다(todo N7).
 - 기존 코드 수정 요청 실측: N3 결과물 3개에 기능 추가를 요청해 모두 `v0.2` 로 완료·verify 통과([docs/m1-measurements.md](docs/m1-measurements.md)).
 - 일반화 검증(N3): CLI·API 전용·데이터 처리 요청을 claude sonnet-5-5 로 1건씩 실행해 모두 완료·verify 통과([docs/n3-measurements.md](docs/n3-measurements.md)). verify 는 진입 스크립트가 하나인 CLI·스크립트 결과물에 `--help` 실행 점검을 더한다. 팩토리 triage 문구에서 메모 앱 전제를 걷어냈다.
 - 키보드 단축키(E5, D55): 작은 JS 파일 하나로 승인·수정 요청·다음 게이트·단계 이동·도움말(`?`), 입력칸 `Ctrl+Enter` 제출, `:focus-visible` 표시. 인라인 스크립트 없음, CSP 에 `script-src 'self'` 만 추가.
