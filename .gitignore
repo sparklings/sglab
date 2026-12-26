@@ -11,3 +11,4 @@ build/
 # sglab 이 개발한 코드(런타임 산출물)
 workspace/*
 !workspace/README.md
+.sglab/

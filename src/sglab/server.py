@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hmac
 import json
+import os
 import threading
 import re
 import secrets
@@ -30,9 +31,12 @@ from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
 from . import ui
 from .flow import compute_flow
+from .connectivity import check_connection, detect_agents_cached
 from .jobs import JobBusy, JobError, JobManager
 from .preview import PreviewManager
 from .runs import _log_files, _read_json, call_index, list_runs, summarize_run
+from .settings import Profile, SettingsError, load as load_settings, remove as remove_profile, save as save_settings, upsert, use as use_profile
+from .backends import BACKENDS
 
 MAX_BODY = 65536
 PLAN_MAX_BODY = 1_048_576  # 계획 문서(SPEC.md)를 폼으로 보내면 한글이 퍼센트 인코딩돼 커진다(D48)
@@ -101,6 +105,17 @@ def _listing(log_dir: Path, jobs: JobManager | None, limit: int | None = None) -
     return out
 
 
+def settings_view() -> dict:
+    """설정 화면·API 용. 키 값은 담지 않고 환경 변수가 설정되어 있는지만 담는다(D52)."""
+    s = load_settings()
+    return {
+        "active": s.active, "backends": sorted(BACKENDS),
+        "profiles": [{"name": n, "active": n == s.active, "backend": p.backend, "model": p.model, "baseUrl": p.base_url,
+                      "apiKeyEnv": p.api_key_env, "costMode": p.cost_mode, "keyEnvSet": bool(p.api_key_env and os.environ.get(p.api_key_env))}
+                     for n, p in s.profiles.items()],
+    }
+
+
 def _detail(log_dir: Path, run_id: str, jobs: JobManager | None) -> dict | None:
     d = _run_dir(log_dir, run_id)
     if d is None:
@@ -134,6 +149,13 @@ def route(log_dir: Path, target: str, jobs: JobManager | None = None, preview: P
         return 200, _listing(log_dir, jobs, limit)
     if rest == ["preview"]:
         return 200, preview.status() if preview else {"state": "unsupported", "message": "미리보기가 설정되지 않았습니다."}
+    if rest == ["settings"]:
+        try:
+            return 200, settings_view()
+        except SettingsError as err:
+            return 500, {"error": str(err)}
+    if rest == ["agents"]:
+        return 200, detect_agents_cached()
     if rest == ["queue"]:
         return 200, jobs.queue_info() if jobs else []
     if rest == ["gates"]:
@@ -224,6 +246,14 @@ def make_server(log_dir: Path, host: str = "127.0.0.1", port: int = 3944, *, job
                 if _ID.match(segs[1]) and segs[1] not in (".", "..") and d.is_dir() and not (d / "meta.json").exists():
                     position = next((q["position"] for q in (jobs.queue_info() if jobs else []) if q["runId"] == segs[1]), None)
                     return self._html(200, ui.startup_failure_page(segs[1], _progress(d), control=control, queue_position=position, token=secret if control else ""))
+            if segs == ["settings"]:
+                try:
+                    view = settings_view()
+                except SettingsError as err:
+                    return self._html(200, ui.settings_page({"profiles": [], "backends": sorted(BACKENDS)}, detect_agents_cached(), control=control, token=secret if control else "", msg=str(err)))
+                want = (parse_qs(parts.query).get("edit") or [""])[0]
+                edit = next((p for p in view["profiles"] if p["name"] == want), None)
+                return self._html(200, ui.settings_page(view, detect_agents_cached(), control=control, token=secret if control else "", msg=msg, edit=edit))
             if len(segs) == 4 and segs[0] == "runs" and segs[2] == "calls" and _ID.match(segs[1]) and _CALL.match(segs[3]):
                 d = _run_dir(log_dir, segs[1])
                 if d is not None and (d / segs[3]).is_file():
@@ -291,6 +321,8 @@ def make_server(log_dir: Path, host: str = "127.0.0.1", port: int = 3944, *, job
                         raise JobError("미리보기가 설정되지 않았습니다.")
                     preview.start() if segs[2] == "start" else preview.stop()
                     return self._json(202, preview.status()) if segs[0] == "api" else self._see_other(_redirect_target(None, "결과물 서버를 시작합니다." if segs[2] == "start" else "결과물 서버를 끝냈습니다."))
+                if len(segs) == 3 and segs[:2] == ["ui", "settings"] and segs[2] in ("save", "use", "delete", "test"):
+                    return self._settings_action(segs[2], data)
                 if segs == ["api", "runs"] or segs == ["ui", "run"]:
                     run_id = jobs.start(str(data.get("request", "")))
                     queued = any(q["runId"] == run_id for q in jobs.queue_info())
@@ -319,6 +351,34 @@ def make_server(log_dir: Path, host: str = "127.0.0.1", port: int = 3944, *, job
                 exists = run_id is not None and (log_dir / run_id / "meta.json").is_file() and _ID.match(run_id)
                 return self._see_other(_redirect_target(run_id if exists else None, str(err)))
             self._json(404, {"error": "없는 경로입니다"})
+
+        def _settings_action(self, action: str, data: dict) -> None:
+            """설정 변경·연결 시험(UI 전용, 토큰 확인을 지난 요청만 온다). 키 값은 받지도 쓰지도 않는다."""
+            def back(message: str) -> None:
+                self._see_other("/settings?" + urlencode({"msg": message[:300]}))
+            try:
+                s = load_settings()
+                name = str(data.get("name", "")).strip()
+                if action == "save":
+                    upsert(s, Profile(name=name, backend=str(data.get("backend") or "claude"), model=str(data.get("model") or "").strip() or None,
+                                      base_url=str(data.get("baseUrl") or "").strip() or None, api_key_env=str(data.get("apiKeyEnv") or "").strip() or None,
+                                      cost_mode=str(data.get("costMode") or "reported")))
+                    save_settings(s)
+                    return back(f"프로필 '{name}' 을(를) 저장했습니다.")
+                if action == "use":
+                    use_profile(s, name)
+                    save_settings(s)
+                    return back(f"'{name}' 프로필을 사용합니다. 다음 실행부터 적용됩니다.")
+                if action == "delete":
+                    remove_profile(s, name)
+                    save_settings(s)
+                    return back(f"프로필 '{name}' 을(를) 지웠습니다.")
+                if name not in s.profiles:
+                    raise SettingsError(f"없는 프로필입니다: {name}")
+                result = check_connection(s.profiles[name], os.environ)
+                return self._html(200, ui.settings_page(settings_view(), detect_agents_cached(), control=True, token=secret, test={"name": name, "result": result}))
+            except SettingsError as err:
+                back(str(err))
 
         def _see_other(self, location: str) -> None:
             self._send(303, b"", "text/plain; charset=utf-8", {"Location": location})

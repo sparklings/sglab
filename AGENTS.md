@@ -31,7 +31,7 @@ uv run python tools/materialize_broken.py   # tests/fixtures/broken 재생성
   `docs/decisions.md` 에 결정을 기록한다.
 - **스키마와 불변식 분담:** 스키마가 이미 잡는 규칙은 `invariants.py` 에서 다시 검사하지 않는다(중복 보고 방지).
 - **스펙 밖 검사:** 스펙에 없는 검사는 진단의 `spec` 을 `ext` 로 표시하고 보통 `warning` 으로 둔다.
-- **런타임 의미:** 스펙이 정하지 않은 실행 의미(전이 선택, 게이트, 상한 등)는 코드로 덮어쓰지 말고 `docs/decisions.md`(D19~D25, 에이전트 실행은 D26~D51)에 기록한다. `simulate`·`explore` 는 에이전트를 실행하지 않는다. 테스트는 가짜 claude(`tests/fixtures/fake_claude.py`)만 쓴다.
+- **런타임 의미:** 스펙이 정하지 않은 실행 의미(전이 선택, 게이트, 상한 등)는 코드로 덮어쓰지 말고 `docs/decisions.md`(D19~D25, 에이전트 실행은 D26~D52)에 기록한다. `simulate`·`explore` 는 에이전트를 실행하지 않는다. 테스트는 가짜 claude(`tests/fixtures/fake_claude.py`)만 쓴다.
 - **줄바꿈:** LF 로 통일한다(`.gitattributes`). `src/sglab/ofs_schemas/` 의 CRLF 사본은 수정 금지 규칙에 따라 그대로 둔다.
 - **샘플 변경 시:** `templates/memo-app` 을 고치면 `tools/materialize_broken.py` 를 다시 실행한다.
 - 비밀 값은 어떤 파일에도 쓰지 않는다(OFS 는 비밀의 **이름**만 적는다).

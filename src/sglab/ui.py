@@ -91,7 +91,7 @@ def page(title: str, body: str, *, refresh: int | None = None) -> str:
 def _header(control: bool) -> str:
     mode = "실행 제어 켜짐" if control else "읽기 전용"
     return (f'<header><h1><a href="/">sglab 팩토리</a></h1><span class="mut">로컬 전용 · {esc(mode)}</span>'
-            '<span style="flex:1"></span><a href="/api/runs">API</a></header>')
+            '<span style="flex:1"></span><a href="/settings">설정</a><a href="/api/runs">API</a></header>')
 
 
 def _flash(msg: str | None) -> str:
@@ -354,6 +354,69 @@ def call_page(run_id: str, file: str, data: dict, *, control: bool) -> str:
             parts.append(f'<details class="act"><summary>{label}</summary><pre>{esc(data[key])}</pre></details>')
     parts.append("</main>")
     return page(f"{name} · sglab", "".join(parts))
+
+
+def settings_page(view: dict, agents: list[dict], *, control: bool, token: str, msg: str | None = None, test: dict | None = None,
+                  edit: dict | None = None) -> str:
+    """환경설정 화면(D52): 활성 프로필, 프로필 표, 연결 시험 결과, 추가·수정 폼, 설치된 코딩 에이전트.
+    키 값은 어디에도 나오지 않는다. 키 환경 변수의 **이름**과 "설정됨/없음"만 보인다."""
+    tok_input = f'<input type="hidden" name="token" value="{esc(token)}">'
+    rows = []
+    for p in view["profiles"]:
+        key = (f'{esc(p["apiKeyEnv"])} <span class="badge {"completed" if p["keyEnvSet"] else "failed"}">{"설정됨" if p["keyEnvSet"] else "없음"}</span>'
+               if p["apiKeyEnv"] else '<span class="mut">-</span>')
+        dest = esc(p["baseUrl"]) if p["baseUrl"] else '<span class="mut">CLI 기본(로그인한 계정)</span>'
+        name = f'<b>{esc(p["name"])}</b>' + (' <span class="badge running">사용 중</span>' if p["active"] else "")
+        actions = ""
+        if control:
+            def btn(path: str, label: str, cls: str = "sec") -> str:
+                return (f'<form method="post" action="/ui/settings/{path}" style="display:inline">{tok_input}'
+                        f'<input type="hidden" name="name" value="{esc(p["name"])}"><button type="submit" class="{cls}">{label}</button></form> ')
+            actions = ((btn("use", "사용") if not p["active"] else "") + btn("test", "연결 시험")
+                       + f'<a href="/settings?edit={esc(p["name"])}#form">수정</a> '
+                       + (btn("delete", "삭제") if p["name"] != "default" else ""))
+        rows.append(f'<tr><td>{name}</td><td>{esc(p["backend"])}</td><td>{esc(p["model"] or "기본")}</td><td>{dest}</td><td>{key}</td>'
+                    f'<td>{"무료(정가 환산은 참고만)" if p["costMode"] == "free" else "claude 보고 금액"}</td><td>{actions}</td></tr>')
+    parts = [_header(control), "<main>", _flash(msg), '<h2 style="margin-top:0">환경설정 · 에이전트 프로필</h2>',
+             '<p class="mut">stage 를 실제로 수행할 코딩 에이전트를 고릅니다. <b>키 값은 저장하지 않습니다</b> — 키를 담은 환경 변수의 <b>이름</b>만 적습니다. '
+             "서버를 연 뒤에 환경 변수를 만들었다면 서버를 다시 시작해야 보입니다.</p>",
+             '<table><tr><th>이름</th><th>백엔드</th><th>모델</th><th>주소</th><th>키 환경 변수</th><th>금액 처리</th><th></th></tr>' + "".join(rows) + "</table>"]
+    if test:
+        res = test["result"]
+        body = f'<p><b>{esc(test["name"])}</b>: <span class="badge {"completed" if res["ok"] else "failed"}">{"성공" if res["ok"] else "실패"}</span> {esc(res["message"])}</p>'
+        if res.get("models"):
+            m = res["models"]
+            body += f'<p class="mut">모델 예: {esc(", ".join(m["sample"]))}</p>'
+        if res.get("usage"):
+            u = res["usage"]
+            plats = "".join(f'<tr><td>{esc(x["platform"])}</td><td class="num">{tok(x["requests"])}</td><td class="num">{tok(x["tokens"])}</td></tr>' for x in u["byPlatform"])
+            body += (f'<p>{esc(u["month"])} 누계: 요청 {tok(u["requests"])}건 · 토큰 {tok(u["tokens"])} <span class="mut">(초기화 {esc(u["resetsAt"])})</span><br>'
+                     + (f'<b>잔여</b>: 토큰 {tok(u["remaining"]["tokens"])} · 요청 {tok(u["remaining"]["requests"])}' if u["remaining"] else '<b>잔여량: 알 수 없음</b>')
+                     + f' <span class="mut">— {esc(u["note"])}</span></p>'
+                     + (f'<table><tr><th>제공자</th><th class="num">요청</th><th class="num">토큰</th></tr>{plats}</table>' if plats else ""))
+        parts.append(f'<h2>연결 시험 결과</h2><div class="panel">{body}</div>')
+    if control:
+        e = edit or {"name": "", "backend": "claude", "model": "", "baseUrl": "", "apiKeyEnv": "", "costMode": "reported"}
+        opts = lambda items, cur: "".join(f'<option value="{esc(i)}"{" selected" if i == cur else ""}>{esc(i)}</option>' for i in items)  # noqa: E731
+        parts.append(
+            f'<h2 id="form">{"프로필 수정" if edit else "프로필 추가"}</h2><div class="panel"><form method="post" action="/ui/settings/save">{tok_input}'
+            f'<p><label>이름 <input type="text" name="name" value="{esc(e["name"])}" maxlength="40" required placeholder="freellm"></label></p>'
+            f'<p><label>백엔드 <select name="backend">{opts(view["backends"], e["backend"])}</select></label> '
+            f'<label>비용 처리 <select name="costMode">{opts(["reported", "free"], e["costMode"])}</select></label>'
+            '<span class="mut"> free 는 무료 모델용: 금액을 0 으로 기록합니다.</span></p>'
+            f'<p><label>모델 <input type="text" name="model" value="{esc(e["model"] or "")}" maxlength="100" placeholder="비우면 CLI 기본"></label></p>'
+            f'<p><label>호환 서버 주소 <input type="text" name="baseUrl" value="{esc(e["baseUrl"] or "")}" maxlength="300" placeholder="http://127.0.0.1:31415/v1 (비우면 로그인한 계정)"></label></p>'
+            f'<p><label>키 환경 변수 이름 <input type="text" name="apiKeyEnv" value="{esc(e["apiKeyEnv"] or "")}" maxlength="64" placeholder="FREELLMAPI_KEY"></label>'
+            '<span class="mut"> 키 값이 아니라 <b>이름</b>입니다.</span></p>'
+            '<p class="warn">주소를 적으면 프롬프트와 작업 폴더의 내용이 그 서버로 전송됩니다.</p>'
+            '<button type="submit">저장</button></form></div>')
+    else:
+        parts.append('<p class="mut">읽기 전용입니다. 수정하려면 <code>sglab serve --control</code> 로 시작하거나 <code>sglab settings</code> 명령을 쓰세요.</p>')
+    arows = "".join(
+        f'<tr><td>{esc(a["name"])}</td><td>{("설치됨 " + esc(a["version"] or "")) if a["installed"] else "<span class=mut>없음</span>"}</td>'
+        f'<td>{"sglab 이 실행할 수 있음" if a["supported"] else "<span class=mut>아직 지원하지 않음</span>"}</td></tr>' for a in agents)
+    parts += ["<h2>이 PC 의 코딩 에이전트</h2>", f"<table><tr><th>이름</th><th>상태</th><th>sglab</th></tr>{arows}</table>", "</main>"]
+    return page("설정 · sglab", "".join(parts))
 
 
 def _dur(sec: object) -> str:

@@ -1,6 +1,6 @@
 # sglab TODO
 
-> 마지막 갱신: 2026-12-26(U4·E1 완료). 단계가 바뀔 때마다 이 파일을, 작업이 하나 끝날 때마다 CHANGELOG.md 를 갱신한다. 진행하면서 체크박스와 성숙도를 고친다. 확정한 결정은 [docs/decisions.md](docs/decisions.md)(D1~D51), 범위는 [docs/scope.md](docs/scope.md).
+> 마지막 갱신: 2026-12-26(U4·E1 완료). 단계가 바뀔 때마다 이 파일을, 작업이 하나 끝날 때마다 CHANGELOG.md 를 갱신한다. 진행하면서 체크박스와 성숙도를 고친다. 확정한 결정은 [docs/decisions.md](docs/decisions.md)(D1~D52), 범위는 [docs/scope.md](docs/scope.md).
 
 ## 1. 프로젝트 목표
 
@@ -91,7 +91,7 @@ OFS(Open Factory Spec) v0.2.0 을 직접 구현하며 배우는 학습 프로젝
 - [ ] **E0 결정(사용자):** 아래 "결정이 필요한 것" 6~10
 - [x] **E1 비용·사용량 상세 기록(①, 2026-12-26, D49):** 호출 기록에 `usage`(입력·출력·캐시 읽기/쓰기·thinking 토큰), `modelUsage`(모델별), `costBasis`(list=정가 환산/actual/free), provider, stop_reason 저장(실제 라우팅 모델은 claude 가 주지 않아 기록하지 못한다 — 프록시 쪽 `_routed_via` 는 E4 에서). 화면은 모델별·토큰 종류별 표, 정가 환산은 "추정" 표시. 이어하기 재생·기존 기록과 호환
 - [x] **E2 백엔드 추상화(③, 2026-12-26, D51):** `agent.py` 를 백엔드 인터페이스로 분리. 기록 형식은 E1 의 공통 형식으로 정규화
-- [ ] **E3 환경설정(③·④):** 설정 파일+화면(백엔드, base URL, 모델, 키는 환경 변수 **이름**만), 설치된 코딩 에이전트 자동 감지(`claude`·`opencode`·`gemini`), 연결 시험, FreeLLMAPI `/v1/models`·`/v1/usage` 표시(잔여 불가 시 "미제공" 명시)
+- [x] **E3 환경설정(③·④, 2026-12-26, D52):** 설정 파일+화면(백엔드, base URL, 모델, 키는 환경 변수 **이름**만), 설치된 코딩 에이전트 자동 감지(`claude`·`opencode`·`gemini`), 연결 시험, FreeLLMAPI `/v1/models`·`/v1/usage` 표시(잔여 불가 시 "미제공" 명시)
 - [ ] **E4 백엔드 구현:** (a) claude-cli(현행) (b) claude-cli + 호환 프록시(환경 변수만 바꿈, 가장 쌈) (c) opencode(`run --format json`, 원격 `--server` 선택) (d) 필요 시 gemini. 각 CLI 의 권한·작업 폴더 제한을 D29 수준으로 맞춘 뒤에만 허용
 - [ ] **E5 UI 키보드·마우스(②):** 단축키(승인·수정 요청·다음 게이트·단계 이동), 포커스 순서·`:focus-visible`, 폼 Enter/Ctrl+Enter 제출, 단축키 안내 도움말. 작은 JS 허용 여부 결정 필요(없이 `accesskey`·링크 중심도 가능하나 한계)
 - [ ] **E6 실측:** 같은 요청을 claude / 프록시 / opencode 로 돌려 비용·verify 통과율·왕복 비교(실행 전 비용 안내, 무료 모델은 시간만 든다)

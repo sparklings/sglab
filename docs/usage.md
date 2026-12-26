@@ -113,7 +113,7 @@ uv run sglab run <팩토리 루트> (--request "<요청>" | --request-file <파�
 ```
 
 요청 하나를 blueprint 끝까지 **실제 에이전트(Claude Code CLI)** 로 실행한다. **비용이 들고, 격리가 없어 사용자 계정 권한으로 돈다.**
-규칙은 [decisions.md](decisions.md) 의 D26~D51 이다.
+규칙은 [decisions.md](decisions.md) 의 D26~D52 이다.
 
 | 인자·옵션 | 뜻 |
 |---|---|
@@ -159,6 +159,25 @@ uv run sglab run factory --resume latest --gate-answer schema_signoff=approved -
 
 - 작업 폴더는 git 저장소로 다룬다(없으면 `git init`). 완료한 실행은 변경을 커밋하고 `run/<기록 id>` 태그를 붙이며 결과 JSON 의 `deliverable` 에 `commit`, `tag`, `base`, `changedFiles` 가 나온다. git 이 없으면 경고만 하고 계속한다.
 - 운영 팩토리의 blueprint 는 `review → verify → release_approval → release → handoff` 이다. `verify` 는 에이전트 없이 `uv run pytest` 와 점검 도구를 돌려 실패하면 implement 로 돌아간다. `release_approval` 의 게이트 `release_signoff` 에서 사람이 `approved` 로 응답하면 `release` 가 `CHANGELOG.md` 갱신 커밋, `v0.N` 태그, zip 아카이브(`<기록 폴더>/release/`)를 만든다. 다른 응답이면 릴리즈 없이 handoff 로 간다. 미리 답하려면 `--gate-answer release_signoff=approved`.
+
+## settings: 에이전트 프로필(claude 말고 다른 서버로 돌리기)
+
+`run` 이 어떤 에이전트·모델·서버를 쓰는지는 프로필로 정한다. 설정은 `.sglab/settings.json`(git 제외)에 저장되고, **키 값은 저장하지 않는다** — 키를 담은 환경 변수의 **이름**만 적는다(결정 D52).
+
+```powershell
+uv run sglab settings detect                      # 이 PC 의 코딩 에이전트(claude·opencode·gemini …)
+$env:FREELLMAPI_KEY = "..."                       # 키는 환경 변수로(서버·터미널을 연 쪽에서)
+uv run sglab settings set freellm --model claude-sonnet-4-5 `
+  --base-url http://127.0.0.1:31415/v1 --api-key-env FREELLMAPI_KEY --cost-mode free
+uv run sglab settings test freellm                # 모델 수·월 사용량(잔여량은 서버가 상한을 줄 때만)
+uv run sglab settings use freellm                 # 이후 실행의 기본 프로필
+uv run sglab run factory --request "..." --profile freellm
+```
+
+- 웹 화면은 `/settings`(프로필 표, 추가·수정·사용·삭제, 연결 시험). 변경은 `serve --control` 에서만 된다.
+- `--cost-mode free` 는 무료 모델용이다. claude 가 보고하는 정가 환산 금액은 청구되지 않으므로 금액을 0 으로 기록하고 참고값(`listCostUsd`)으로만 남긴다.
+- 주소를 쓰는 프로필은 프롬프트와 작업 폴더의 내용이 그 서버로 전송된다. 실행 확인 문구에 목적지가 나온다.
+- 이어하기는 처음 실행의 프로필을 쓴다. 지금 sglab 이 실행할 수 있는 백엔드는 `claude` 뿐이다(opencode 등은 감지만 한다).
 
 ## runs: 실행 기록 요약
 

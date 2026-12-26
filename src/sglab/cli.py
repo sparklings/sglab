@@ -18,6 +18,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .agent import DEFAULT_TIMEOUT_S, AgentConfig
+from .connectivity import check_connection, detect_agents
 from .executor import AgentExecutor, check_workdir, load_replay
 from .explore import DEFAULT_LIMIT, explore
 from .deliverable import GitError, ensure_repo, head, snapshot
@@ -26,6 +27,7 @@ from .preview import PreviewManager
 from .server import LOOPBACK, make_server
 from .runs import format_runs, list_runs, plan_prune, prune
 from .runtime import DEFAULT_MAX_STEPS, POLICIES, Scenario, ScenarioError, load_blueprint, simulate
+from .settings import Profile, SettingsError, describe, load as load_settings, remove as remove_profile, resolve, save as save_settings, upsert, use as use_profile
 from .validate import validate_factory
 
 
@@ -105,7 +107,23 @@ def _agent_command() -> tuple[str, ...]:
     return tuple(str(x) for x in json.loads(raw)) if raw else ("claude",)
 
 
-def _confirm_run(args: argparse.Namespace, config: AgentConfig, resume_dir: Path | None = None, limits: dict | None = None) -> bool:
+def _select_profile(args: argparse.Namespace, meta: dict) -> tuple[Profile, object]:
+    """이번 실행의 프로필: --profile > 이어하기 기록 > 설정의 활성 프로필. 키 환경 변수가 없으면 실행 전에 거부한다(D52)."""
+    try:
+        settings = load_settings()
+        name = args.profile or meta.get("profile") or settings.active
+        prof = settings.profiles.get(name)
+        if prof is None and not args.profile and isinstance(meta.get("profileSnapshot"), dict):
+            prof = Profile.from_dict(name, meta["profileSnapshot"])  # 설정에서 지워졌어도 처음 실행의 값으로 이어한다
+        if prof is None:
+            raise SettingsError(f"없는 프로필입니다: {name} (sglab settings list)")
+        return prof, resolve(prof, os.environ)
+    except SettingsError as err:
+        raise ScenarioError(str(err)) from err
+
+
+def _confirm_run(args: argparse.Namespace, config: AgentConfig, resume_dir: Path | None = None, limits: dict | None = None,
+                 profile: Profile | None = None) -> bool:
     limits = limits or {}
     cost = f"비용 상한 ${limits['max_cost']:g}" if limits.get("max_cost") else "비용 상한 없음"
     extra = f", 재시도 {limits['retries']}회" if limits.get("retries") else ""
@@ -116,7 +134,8 @@ def _confirm_run(args: argparse.Namespace, config: AgentConfig, resume_dir: Path
         "에이전트를 실행합니다(격리 없음, 사용자 계정 권한).\n"
         f"{resume}"
         f"  팩토리:      {args.root.resolve()}\n"
-        f"  작업 폴더:   {config.workdir}  (파일 도구는 이 폴더 밖을 읽거나 쓸 수 없다)\n"
+        + (f"  에이전트:    {describe(profile)}  (프로필 {profile.name})\n" if profile else "")
+        + f"  작업 폴더:   {config.workdir}  (파일 도구는 이 폴더 밖을 읽거나 쓸 수 없다)\n"
         f"  권한 모드:   {config.permission_mode}  (도구는 worker 역할별로 제한, Bash 는 implement 의 pytest·uv sync 와 review 의 pytest 만)\n"
         f"  제한:        stage 당 {config.timeout_s}초, 전체 방문 {args.max_steps}회, {cost}{extra}\n"
         f"  기록:        {args.log_dir.resolve()}",
@@ -187,7 +206,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
         # 이어하기에서 생략한 설정은 처음 실행의 값을 쓴다. --max-steps 만은 기본값을 쓴다(상한에 걸려 멈췄을 수 있으므로).
         stage_timeout = args.stage_timeout if args.stage_timeout is not None else meta.get("stageTimeout", DEFAULT_TIMEOUT_S)
         permission_mode = args.permission_mode or meta.get("permissionMode") or "acceptEdits"
-        model = args.model or meta.get("model")
+        profile, resolved = _select_profile(args, meta)
+        model = args.model or meta.get("model") or resolved.model
         workdir_arg = args.workdir if args.workdir is not None else Path(meta.get("workdir", "workspace"))
         if args.max_steps < 1 or stage_timeout < 1:
             raise ScenarioError("--max-steps 와 --stage-timeout 은 1 이상의 정수여야 합니다.")
@@ -207,8 +227,9 @@ def _cmd_run(args: argparse.Namespace) -> int:
                   "경로가 어긋나면 resume-mismatch 로 멈춥니다.", file=sys.stderr)
         config = AgentConfig(
             workdir=workdir, command=_agent_command(), permission_mode=permission_mode, timeout_s=stage_timeout, model=model,
+            backend=resolved.backend, env=resolved.env, cost_mode=resolved.cost_mode, profile=resolved.profile,
         )
-        if not _confirm_run(args, config, resume_dir, limits):
+        if not _confirm_run(args, config, resume_dir, limits, profile):
             print("취소했습니다.", file=sys.stderr)
             return 2
         git_ok = True
@@ -233,6 +254,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
                 "permissionMode": permission_mode, "model": model, "stageTimeout": stage_timeout,
                 "startedAt": datetime.now().isoformat(timespec="seconds"), "factoryHash": fingerprint, "baseCommit": base_commit,
                 "maxCost": max_cost, "retries": retries, "maxVerifyFailures": max_vf, "gateTimeout": gate_timeout,
+                "profile": profile.name, "profileSnapshot": profile.to_dict(),  # 키 값은 없다(환경 변수 이름만)
             }, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
         executor = AgentExecutor.from_factory(
             args.root, config=config, request=request, log_dir=log_dir, gate_answers=gate_answers, replay=replay,
@@ -291,6 +313,58 @@ def _cmd_runs_prune(args: argparse.Namespace) -> int:
         return 0
     print(f"{prune(args.log_dir, targets)}개를 지웠습니다.")
     return 0
+
+
+def _cmd_settings(args: argparse.Namespace) -> int:
+    """에이전트 프로필 설정(D52). 키 값은 받지도 쓰지도 않는다. 환경 변수 이름만 다룬다."""
+    try:
+        settings = load_settings()
+        act = args.action
+        if act == "list":
+            rows = [{"name": n, "active": n == settings.active, **p.to_dict()} for n, p in settings.profiles.items()]
+            if args.format == "json":
+                _print_json(rows)
+            else:
+                for r in rows:
+                    print(f"{'*' if r['active'] else ' '} {r['name']}: {describe(settings.profiles[r['name']])}")
+            return 0
+        if act == "detect":
+            found = detect_agents()
+            if args.format == "json":
+                _print_json(found)
+            else:
+                for a in found:
+                    state = f"설치됨 {a['version'] or ''}".strip() if a["installed"] else "없음"
+                    print(f"{a['name']:10} {state}  {'(sglab 지원)' if a['supported'] else '(아직 sglab 이 실행하지 못함)'}")
+            return 0
+        if act == "test":
+            name = args.name or settings.active
+            if name not in settings.profiles:
+                raise SettingsError(f"없는 프로필입니다: {name}")
+            result = check_connection(settings.profiles[name], os.environ)
+            if args.format == "json":
+                _print_json(result)
+            else:
+                print(("OK  " if result["ok"] else "실패  ") + result["message"])
+                if result.get("usage"):
+                    u = result["usage"]
+                    print(f"이번 달 사용량: 요청 {u['requests']}건, 토큰 {u['tokens']}  ({u['note']})")
+            return 0 if result["ok"] else 1
+        if not args.name:
+            raise SettingsError(f"'{act}' 에는 프로필 이름이 필요합니다.")
+        if act == "use":
+            use_profile(settings, args.name)
+        elif act == "remove":
+            remove_profile(settings, args.name)
+        else:  # set: 지정한 값으로 프로필을 통째로 만든다(없는 항목은 기본값)
+            upsert(settings, Profile(name=args.name, backend=args.backend, model=args.model, base_url=args.base_url,
+                                     api_key_env=args.api_key_env, cost_mode=args.cost_mode))
+        save_settings(settings)
+        print(f"저장했습니다: {args.name} ({act})")
+        return 0
+    except SettingsError as err:
+        print(f"설정 오류: {err}", file=sys.stderr)
+        return 2
 
 
 def _cmd_runs(args: argparse.Namespace) -> int:
@@ -383,6 +457,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--stage-timeout", type=int, help=f"stage 한 번의 제한 시간(초, 기본 {DEFAULT_TIMEOUT_S}, 이어하기는 처음 값)")
     r.add_argument("--permission-mode", choices=["acceptEdits", "plan"], help="기본 acceptEdits(이어하기는 처음 값). plan 은 읽기 전용으로만 돌려 본다")
     r.add_argument("--model", help="에이전트 모델(기본은 CLI 기본값, 이어하기는 처음 값)")
+    r.add_argument("--profile", help="에이전트 프로필(sglab settings list, 기본은 활성 프로필, 이어하기는 처음 값)")
     r.add_argument("--max-steps", type=int, default=DEFAULT_MAX_STEPS, help=f"전체 방문 상한(기본 {DEFAULT_MAX_STEPS})")
     r.add_argument("--log-dir", type=Path, default=Path(".sglab-run"), help="실행 기록 폴더(기본 .sglab-run, git 제외)")
     r.add_argument("--format", choices=["text", "json"], default="text", help="출력 형식")
@@ -406,6 +481,16 @@ def build_parser() -> argparse.ArgumentParser:
     u.add_argument("--include-incomplete", action="store_true", help="--prune 때 끝나지 않은(이어할 수 있는) 기록도 지운다")
     u.add_argument("--yes", action="store_true", help="--prune 을 실제로 실행한다")
     u.set_defaults(func=_cmd_runs)
+    st = sub.add_parser("settings", help="에이전트 프로필 설정(백엔드·모델·호환 서버 주소·키 환경 변수 이름). 키 값은 저장하지 않는다")
+    st.add_argument("action", choices=["list", "detect", "test", "use", "set", "remove"], nargs="?", default="list")
+    st.add_argument("name", nargs="?", help="프로필 이름(use·set·remove 필수, test 는 생략하면 활성 프로필)")
+    st.add_argument("--backend", default="claude", help="set: 백엔드(기본 claude)")
+    st.add_argument("--model", help="set: 모델 이름")
+    st.add_argument("--base-url", help="set: 호환 서버 주소(예: http://127.0.0.1:31415/v1)")
+    st.add_argument("--api-key-env", help="set: 키를 담은 **환경 변수 이름**(예: FREELLMAPI_KEY). 키 값이 아니다")
+    st.add_argument("--cost-mode", default="reported", choices=["reported", "free"], help="set: free 면 금액을 0 으로 기록(정가 환산은 참고용으로만 남김)")
+    st.add_argument("--format", choices=["text", "json"], default="text")
+    st.set_defaults(func=_cmd_settings)
     sv = sub.add_parser("serve", help="실행 기록을 읽는 로컬 전용 읽기 API 를 연다(GET 만, 127.0.0.1)")
     sv.add_argument("--log-dir", type=Path, default=Path(".sglab-run"), help="실행 기록 폴더(기본 .sglab-run)")
     sv.add_argument("--host", default="127.0.0.1", help="묶을 주소(루프백만 허용, 기본 127.0.0.1)")
