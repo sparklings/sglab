@@ -278,8 +278,11 @@ def make_server(log_dir: Path, host: str = "127.0.0.1", port: int = 3944, *, job
                     if segs[3] == "gate":
                         jobs.answer_gate(run_id, str(data.get("answer", "")))
                     elif segs[3] == "cancel":
-                        jobs.cancel(run_id)
-                        return self._json(202, {"id": run_id}) if segs[0] == "api" else self._see_other(_redirect_target(None, "대기열에서 뺐습니다."))
+                        how = jobs.cancel(run_id)
+                        if segs[0] == "api":
+                            return self._json(202, {"id": run_id, "result": how})
+                        return self._see_other(_redirect_target(run_id, "실행을 중단했습니다. 이어하기로 되살릴 수 있습니다.") if how == "stopped"
+                                               else _redirect_target(None, "대기열에서 뺐습니다."))
                     else:
                         jobs.resume(run_id)
                     return self._json(202, {"id": run_id}) if segs[0] == "api" else self._see_other(_redirect_target(run_id, None))

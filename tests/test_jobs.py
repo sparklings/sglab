@@ -115,11 +115,9 @@ class TestStart:
         jobs.cancel(waiting)
         assert jobs.queue_info() == [] and not (tmp_path / "runs" / waiting).exists()
 
-    def test_cannot_cancel_what_is_running_or_unknown(self, tmp_path):
+    def test_cannot_cancel_an_unknown_run(self, tmp_path):
         jobs = JobManager(cfg(tmp_path), Launcher())
-        running = jobs.start("running")
-        with pytest.raises(JobError):
-            jobs.cancel(running)
+        jobs.start("running")
         with pytest.raises(JobError):
             jobs.cancel("nope")
 

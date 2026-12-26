@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -60,10 +61,32 @@ def launch(cmd: list[str], run_dir: Path) -> subprocess.Popen:
         log.close()  # 자식이 핸들을 이미 물려받았다
 
 
+END_FILE = "job-end.json"  # 웹에서 중단했거나(cancelled) 서버가 죽어 끊긴(interrupted) 실행의 표지(D45)
+
+
+def kill_tree(proc: Proc) -> None:
+    """실행 중인 프로세스를 자식까지 끝낸다. `python -m sglab run` 은 `claude` 를 따로 띄우므로 트리째 끝낸다."""
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, check=False)  # type: ignore[attr-defined]
+    else:
+        proc.terminate()  # type: ignore[attr-defined]
+    try:
+        proc.wait(timeout=5)  # type: ignore[attr-defined]
+    except subprocess.TimeoutExpired:
+        proc.kill()  # type: ignore[attr-defined]
+
+
+def write_end(run_dir: Path, status: str) -> None:
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / END_FILE).write_text(json.dumps({"status": status, "at": datetime.now().isoformat(timespec="seconds")}, ensure_ascii=False),
+                                    encoding="utf-8", newline="\n")
+
+
 class JobManager:
-    def __init__(self, config: ControlConfig, launcher: Callable[[list[str], Path], Proc] = launch):
+    def __init__(self, config: ControlConfig, launcher: Callable[[list[str], Path], Proc] = launch, killer: Callable[[Proc], None] = kill_tree):
         self.config = config
         self.launcher = launcher
+        self.killer = killer
         self._procs: dict[str, Proc] = {}
         self._lock = threading.RLock()  # pump 스레드와 요청 처리 스레드가 함께 쓴다
         self._queue: list[dict] = self._load_queue()
@@ -94,7 +117,9 @@ class JobManager:
                 return
             item = self._queue.pop(0)
             self._save_queue()
-            self._procs[item["runId"]] = self.launcher(item["cmd"], self.config.log_dir / item["runId"])
+            run_dir = self.config.log_dir / item["runId"]
+            (run_dir / END_FILE).unlink(missing_ok=True)  # 새로 시작하면 이전 중단 표지는 지운다
+            self._procs[item["runId"]] = self.launcher(item["cmd"], run_dir)
 
     # ---- 동작 ----
     def start(self, request: str) -> str:
@@ -135,8 +160,10 @@ class JobManager:
             self._ensure_room()
             self._submit(run_id, "resume", self._base("resume", run_id, run_dir))
 
-    def cancel(self, run_id: str) -> None:
-        """대기열에 있는 작업을 뺀다. 실행 중인 작업은 취소하지 못한다."""
+    def cancel(self, run_id: str) -> str:
+        """대기열의 작업은 뺀다(`queued`). 실행 중인 작업은 프로세스 트리를 끝내고 `cancelled` 표지를 남긴다(`stopped`).
+
+        호출·게이트 응답은 끝날 때마다 기록되므로 중단한 실행은 이어하기로 되살릴 수 있다(D45)."""
         with self._lock:
             for i, q in enumerate(self._queue):
                 if q["runId"] == run_id:
@@ -147,8 +174,13 @@ class JobManager:
                             (self.config.log_dir / run_id).rmdir()  # 서버가 만든 빈 폴더만 지운다(기록이 생겼으면 남는다)
                         except OSError:
                             pass
-                    return
-            raise JobError("실행 중인 작업은 취소할 수 없습니다." if self.is_running(run_id) else "대기열에 없는 작업입니다.")
+                    return "queued"
+            if self.is_running(run_id):
+                self.killer(self._procs[run_id])
+                self._procs.pop(run_id, None)
+                write_end(self.config.log_dir / run_id, "cancelled")
+                return "stopped"
+            raise JobError("실행 중이거나 대기열에 있는 작업이 아닙니다.")
 
     # ---- 내부 ----
     def _ensure_not_busy(self, run_id: str) -> None:

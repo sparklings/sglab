@@ -14,7 +14,7 @@ import threading
 from pathlib import Path
 from typing import Callable
 
-from .jobs import JobError
+from .jobs import JobError, kill_tree  # noqa: F401 - 끝내는 방식은 jobs 와 같다
 
 DEFAULT_PORT = 4000
 HOST = "127.0.0.1"
@@ -41,18 +41,6 @@ def launch_preview(cmd: list[str], cwd: Path, log_path: Path | None) -> subproce
     finally:
         if log_path:
             log.close()  # 자식이 핸들을 이미 물려받았다
-
-
-def kill_tree(proc: subprocess.Popen) -> None:
-    """`uv run` 은 자식 프로세스(flask)를 따로 띄우므로 트리째 끝낸다."""
-    if os.name == "nt":
-        subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, check=False)
-    else:
-        proc.terminate()
-    try:
-        proc.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        proc.kill()
 
 
 class PreviewManager:

@@ -21,7 +21,7 @@ th,td{padding:7px 10px;border-bottom:1px solid var(--line);text-align:left;verti
 tr:last-child td{border-bottom:0}.mut{color:var(--mut)}.num{text-align:right;white-space:nowrap}.path{font-size:12px;color:var(--mut)}
 .badge{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;border:1px solid var(--line)}
 .completed{color:var(--ok);border-color:var(--ok)}.running{color:var(--acc);border-color:var(--acc)}.gate-pending{color:var(--warn);border-color:var(--warn)}
-.failed,.incomplete,.cost-limit,.verify-failed,.agent-error,.agent-timeout,.step-limit,.invalid-choice,.resume-mismatch,.agent-not-found{color:var(--bad);border-color:var(--bad)}
+.failed,.cancelled,.interrupted,.incomplete,.cost-limit,.verify-failed,.agent-error,.agent-timeout,.step-limit,.invalid-choice,.resume-mismatch,.agent-not-found{color:var(--bad);border-color:var(--bad)}
 .bar{height:6px;background:var(--acc);border-radius:3px;min-width:1px}.panel{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:14px;margin-bottom:12px}
 textarea,input[type=text]{width:100%;padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg);font:inherit}
 button{padding:7px 14px;border:0;border-radius:6px;background:var(--acc);color:#fff;font:inherit;cursor:pointer}button.sec{background:transparent;color:var(--acc);border:1px solid var(--acc)}
@@ -139,9 +139,9 @@ def _releases_table(releases: list[dict]) -> str:
     return f"<table><tr><th>버전</th><th>실행</th><th>커밋</th><th>아카이브</th></tr>{rows}</table>"
 
 
-def _cancel_form(token: str, run_id: str) -> str:
+def _cancel_form(token: str, run_id: str, label: str = "취소") -> str:
     return (f'<form method="post" action="/ui/runs/{esc(run_id)}/cancel" style="display:inline"><input type="hidden" name="token" value="{esc(token)}">'
-            '<button type="submit" class="sec">취소</button></form>')
+            f'<button type="submit" class="sec">{esc(label)}</button></form>')
 
 
 def _queue_section(queue: list[dict], control: bool, token: str) -> str:
@@ -223,6 +223,9 @@ def run_page(detail: dict, *, control: bool, token: str, msg: str | None = None)
         parts.append(f'<div class="panel"><b>산출물</b><p>태그 {esc(r.get("tag"))} · 커밋 {esc(str(r.get("commit") or "")[:8])}'
                      + (f' · 릴리즈 <b>{esc(r["release"])}</b>' if r.get("release") else "") + (f'<br><span class="path">{esc(arch)}</span>' if arch else "") + "</p></div>")
     gate = detail.get("pendingGate")
+    if control and running:
+        parts.append('<div class="panel">' + _cancel_form(token, r["id"], "실행 중단")
+                     + ' <span class="mut">진행 중인 에이전트 호출을 끝내고 지금까지의 기록은 남깁니다(이어하기 가능).</span></div>')
     if status == "gate-pending" and gate and not running:
         parts.append("<h2>응답을 기다리는 게이트</h2>" + (_gate_form(token, r["id"], gate) if control
                                                       else f'<div class="panel">{esc(gate.get("gate"))}: {esc(gate.get("prompt"))}<p class="mut">읽기 전용 모드입니다.</p></div>'))

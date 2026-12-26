@@ -5,6 +5,7 @@
 ## [Unreleased]
 
 ### Added
+- 실행 중단(N2): 웹에서 실행 중인 작업을 중단할 수 있다(`POST /ui/runs/<id>/cancel`, `/api/runs/<id>/cancel`). 하위 프로세스를 트리째 끝내고 `job-end.json` 에 `cancelled` 를 남기며, 이어하기로 되살린다. 실행 화면에 "실행 중단" 버튼, 상태 `cancelled`·`interrupted`, `runs --prune` 은 이 기록을 기본으로 남긴다. 결정 D45.
 - 운영 안전(S7): `run --max-cost`(옵트인 비용 상한, 종료 상태 `cost-limit`), `--retries`(일시적 실패 재시도), `--max-verify-failures`(기본 3, `verify-failed`), `--gate-timeout`(터미널 게이트 응답 시간). 이어하기에서 한도를 올릴 수 있고 `meta.json` 에 저장한다. 결정 D41.
 - 결과물 미리보기: 대시보드에서 작업 폴더의 결과물(Flask)을 포트 4000 에 띄우고 끝내며, 새 창으로 여는 바로가기를 둔다(`preview.py`, `GET /api/preview`, `--preview-port`). 대시보드 기본 포트를 3944 로 바꿨다. 결정 D43(격리하지 않음), D44.
 - 웹 요청 대기열: 실행 중이면 새 요청·게이트 응답·이어하기를 FIFO 대기열(최대 20, 파일에 저장, 취소 가능)에 넣는다. `GET /api/queue`, 대시보드 "대기열". 게이트 대기 시작 시각(`waitingSince`). `serve --control` 에 `--max-cost`, `--retries`, `--max-verify-failures`. 결정 D42.

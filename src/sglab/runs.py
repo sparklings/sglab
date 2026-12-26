@@ -85,6 +85,11 @@ def summarize_run(d: Path) -> RunSummary:
         s.calls = len(called)
         s.cost = sum(float(data.get("costUsd") or 0.0) for _, _, data in called)
     s.loops = max(0, len(s.path) - len(set(s.path)))
+    end = _read_json(d / "job-end.json")  # 웹에서 중단했거나 서버가 죽어 끊긴 실행의 표지(D45)
+    if end.get("status") in ("cancelled", "interrupted") and s.status != "completed":
+        run_json = d / "run.json"
+        if not run_json.exists() or (d / "job-end.json").stat().st_mtime >= run_json.stat().st_mtime:
+            s.status = str(end["status"])  # 표지가 마지막 결과보다 나중일 때만(그 뒤에 이어한 결과가 있으면 그것을 따른다)
     return s
 
 
@@ -117,7 +122,7 @@ def plan_prune(log_dir: Path, keep: int, include_incomplete: bool = False) -> li
     if keep < 1:
         raise ValueError("keep 은 1 이상이어야 합니다(가장 최근 실행은 지우지 않는다)")
     older = list_runs(log_dir)[keep:]
-    return [r for r in older if include_incomplete or r.status != "incomplete"]
+    return [r for r in older if include_incomplete or r.status not in ("incomplete", "cancelled", "interrupted")]
 
 
 def prune(log_dir: Path, runs: list[RunSummary]) -> int:
