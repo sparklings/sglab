@@ -5,6 +5,7 @@
 ## [Unreleased]
 
 ### Added
+- 진행 상태 한눈에(U1): 실행 화면 맨 위에 "지금 필요한 조치"(게이트 대기·실패·중단·진행 중)와 전체 stage 흐름(끝남·지금·대기·건너뜀, 방문 횟수·시간·비용)을 보이고, 중단·게이트 응답·이어하기를 그 아래로 올렸다. 대시보드 표에 "지금: stage". `flow.py`, API 의 `flow`·`current`. 결정 D46.
 - 끊긴 실행 정리(N2): 서버가 하위 프로세스를 띄울 때 `job.json`(pid 등)을 남기고, 서버를 다시 켤 때 죽어서 끊긴 실행은 `interrupted` 로 표시한다(이어하기 가능). 서버가 꺼진 동안 살아 있던 프로세스(고아)는 실행 중으로 보이며 "실행 중단"으로 pid 기준으로 끝낼 수 있다. 결정 D45.
 - 실행 중단(N2): 웹에서 실행 중인 작업을 중단할 수 있다(`POST /ui/runs/<id>/cancel`, `/api/runs/<id>/cancel`). 하위 프로세스를 트리째 끝내고 `job-end.json` 에 `cancelled` 를 남기며, 이어하기로 되살린다. 실행 화면에 "실행 중단" 버튼, 상태 `cancelled`·`interrupted`, `runs --prune` 은 이 기록을 기본으로 남긴다. 결정 D45.
 - 운영 안전(S7): `run --max-cost`(옵트인 비용 상한, 종료 상태 `cost-limit`), `--retries`(일시적 실패 재시도), `--max-verify-failures`(기본 3, `verify-failed`), `--gate-timeout`(터미널 게이트 응답 시간). 이어하기에서 한도를 올릴 수 있고 `meta.json` 에 저장한다. 결정 D41.

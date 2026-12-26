@@ -27,6 +27,20 @@ textarea,input[type=text]{width:100%;padding:8px;border:1px solid var(--line);bo
 button{padding:7px 14px;border:0;border-radius:6px;background:var(--acc);color:#fff;font:inherit;cursor:pointer}button.sec{background:transparent;color:var(--acc);border:1px solid var(--acc)}
 .btn{display:inline-block;padding:7px 14px;border-radius:6px;background:var(--acc);color:#fff;text-decoration:none}
 .flash{padding:9px 12px;border-radius:6px;background:var(--card);border:1px solid var(--warn);margin-bottom:14px}.warn{color:var(--warn);font-size:12px}
+
+.flow{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 4px;padding:0;list-style:none}
+.step{flex:1 1 110px;min-width:96px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);position:relative}
+.step b{display:block;font-size:13px}.step span{font-size:11px;color:var(--mut)}
+.step.done{border-color:var(--ok)}.step.done b::before{content:"✓ ";color:var(--ok)}
+.step.current{border-color:var(--acc);box-shadow:0 0 0 2px var(--acc);background:color-mix(in srgb,var(--acc) 10%,var(--card))}
+.step.current b::before{content:"▶ ";color:var(--acc)}
+.step.todo,.step.skipped{opacity:.55;border-style:dashed}
+.action{display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:12px 14px;border-radius:8px;border:1px solid var(--line);background:var(--card);margin:6px 0 10px;font-size:15px}
+.action .lbl{font-size:12px;font-weight:600;letter-spacing:.02em;padding:2px 8px;border-radius:10px;border:1px solid currentColor}
+.action.gate{border-color:var(--warn);background:color-mix(in srgb,var(--warn) 12%,var(--card))}.action.gate .lbl{color:var(--warn)}
+.action.running .lbl{color:var(--acc)}.action.done .lbl{color:var(--ok)}
+.action.failed,.action.stopped{border-color:var(--bad)}.action.failed .lbl,.action.stopped .lbl{color:var(--bad)}
+.meta{color:var(--mut);font-size:12px}
 pre{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:10px;overflow:auto;max-height:340px;white-space:pre-wrap;word-break:break-word;font-size:12px}
 details summary{cursor:pointer;color:var(--acc)}a{color:var(--acc)}.row{display:flex;gap:8px;align-items:center}.row input{flex:1}
 """
@@ -120,7 +134,7 @@ def _runs_table(runs: list[dict]) -> str:
         extra = " · ".join(x for x in (r.get("release"), r.get("tag")) if x)
         rows.append(
             f'<tr><td><a href="/runs/{esc(r["id"])}">{esc(r["id"])}</a><div class="path">{esc(r["request"][:60])}</div></td>'
-            f'<td>{badge(r["status"], r.get("running", False))}</td>'
+            f'<td>{badge(r["status"], r.get("running", False))}' + (f'<div class="path">지금: {esc(r["current"])}</div>' if r.get("current") else "") + "</td>"
             f'<td class="num">{money(r.get("cost"))}<div class="bar" style="width:{width}%"></div></td>'
             f'<td class="num">{esc(r.get("calls"))}</td><td class="num">{esc(r.get("loops"))}</td>'
             f'<td class="path">{esc(" → ".join(r.get("path") or []))}<div>{esc(extra)}</div></td></tr>'
@@ -207,21 +221,47 @@ def _steps_table(steps: list[dict]) -> str:
     return '<table><tr><th class="num">#</th><th>단계</th><th>다음</th><th class="num">비용</th><th>게이트 · 요약</th></tr>' + "".join(rows) + "</table>"
 
 
+def _dur(sec: object) -> str:
+    try:
+        n = int(float(sec))
+    except (TypeError, ValueError):
+        return ""
+    return f"{n // 60}분 {n % 60}초" if n >= 60 else f"{n}초"
+
+
+_ACTION_LABEL = {"gate": "지금 필요한 조치", "failed": "지금 필요한 조치", "stopped": "지금 필요한 조치", "running": "진행 중", "done": "완료"}
+
+
+def _flow_panel(flow: dict | None) -> str:
+    """실행 화면 맨 위: 지금 상태·필요한 조치 한 줄과 전체 stage 흐름(D46)."""
+    if not flow:
+        return ""
+    act = flow["action"]
+    extra = []
+    if flow.get("elapsedSec") is not None:
+        extra.append(f"실행 {_dur(flow['elapsedSec'])}")
+    if flow.get("stageElapsedSec") is not None:
+        extra.append(f"현재 단계 {_dur(flow['stageElapsedSec'])}")
+    extra.append(f"누적 비용 {money(flow.get('totalCost'))}")
+    banner = (f'<div class="action {esc(act["kind"])}"><span class="lbl">{esc(_ACTION_LABEL.get(act["kind"], "상태"))}</span>'
+              f'<span>{esc(act["text"])}</span><span class="meta">{esc(" · ".join(extra))}</span></div>')
+    steps = []
+    for s in flow["stages"]:
+        detail = " · ".join(x for x in (
+            f"{s['visits']}회" if s["visits"] > 1 else "", _dur(s["seconds"]) if s["seconds"] else "", money(s["cost"]) if s["cost"] else "") if x)
+        label = {"current": "지금", "skipped": "건너뜀", "todo": "대기"}.get(s["state"], "")
+        steps.append(f'<li class="step {esc(s["state"])}"><b>{esc(s["name"])}</b><span>{esc(label or detail or "완료")}'
+                     + (f" · {esc(detail)}" if label == "지금" and detail else "") + "</span></li>")
+    return banner + '<ol class="flow">' + "".join(steps) + "</ol>"
+
+
 def run_page(detail: dict, *, control: bool, token: str, msg: str | None = None) -> str:
     r, meta = detail["run"], detail.get("meta") or {}
     running = bool(detail.get("running"))
     status = r["status"]
     parts = [_header(control), "<main>", _flash(msg),
              f'<p><a href="/">← 목록</a></p><h2 style="margin-top:0">{esc(r["id"])} {badge(status, running)}</h2>',
-             f'<div class="panel"><b>요청</b><p>{esc(r["request"])}</p>'
-             f'<p class="mut">비용 {money(r["cost"])} · 호출 {esc(r["calls"])} · 되돌림 {esc(r["loops"])} · 모델 {esc(r.get("model") or "기본")} · 시작 {esc(r.get("startedAt"))}'
-             f'<br>작업 폴더 {esc(meta.get("workdir"))}</p></div>']
-    if r.get("path"):
-        parts.append(f'<p class="path">경로: {esc(" → ".join(r["path"]))}</p>')
-    if r.get("tag") or r.get("release"):
-        arch = next((s["run"]["data"].get("archive") for s in detail.get("steps", []) if (s.get("run") or {}).get("data", {}) and isinstance(s["run"]["data"], dict) and s["run"]["data"].get("archive")), None)
-        parts.append(f'<div class="panel"><b>산출물</b><p>태그 {esc(r.get("tag"))} · 커밋 {esc(str(r.get("commit") or "")[:8])}'
-                     + (f' · 릴리즈 <b>{esc(r["release"])}</b>' if r.get("release") else "") + (f'<br><span class="path">{esc(arch)}</span>' if arch else "") + "</p></div>")
+             _flow_panel(detail.get("flow"))]
     gate = detail.get("pendingGate")
     if control and running:
         parts.append('<div class="panel">' + _cancel_form(token, r["id"], "실행 중단")
@@ -232,6 +272,15 @@ def run_page(detail: dict, *, control: bool, token: str, msg: str | None = None)
     elif control and not running and status not in ("completed", "gate-pending"):
         parts.append(f'<form method="post" action="/ui/runs/{esc(r["id"])}/resume"><input type="hidden" name="token" value="{esc(token)}">'
                      '<button type="submit" class="sec">이어하기(기록된 결과는 다시 실행하지 않는다)</button></form>')
+    parts.append(f'<div class="panel"><b>요청</b><p>{esc(r["request"])}</p>'
+                 f'<p class="mut">비용 {money(r["cost"])} · 호출 {esc(r["calls"])} · 되돌림 {esc(r["loops"])} · 모델 {esc(r.get("model") or "기본")} · 시작 {esc(r.get("startedAt"))}'
+                 f'<br>작업 폴더 {esc(meta.get("workdir"))}</p></div>')
+    if r.get("path"):
+        parts.append(f'<p class="path">경로: {esc(" → ".join(r["path"]))}</p>')
+    if r.get("tag") or r.get("release"):
+        arch = next((s["run"]["data"].get("archive") for s in detail.get("steps", []) if (s.get("run") or {}).get("data", {}) and isinstance(s["run"]["data"], dict) and s["run"]["data"].get("archive")), None)
+        parts.append(f'<div class="panel"><b>산출물</b><p>태그 {esc(r.get("tag"))} · 커밋 {esc(str(r.get("commit") or "")[:8])}'
+                     + (f' · 릴리즈 <b>{esc(r["release"])}</b>' if r.get("release") else "") + (f'<br><span class="path">{esc(arch)}</span>' if arch else "") + "</p></div>")
     parts += ["<h2>단계</h2>", _steps_table(detail.get("steps") or [])]
     if detail.get("progress"):
         parts += ["<h2>진행 출력</h2>", f'<pre>{esc(chr(10).join(detail["progress"]))}</pre>']

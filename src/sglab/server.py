@@ -29,6 +29,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
 from . import ui
+from .flow import compute_flow
 from .jobs import JobBusy, JobError, JobManager
 from .preview import PreviewManager
 from .runs import _log_files, _read_json, list_runs, summarize_run
@@ -89,7 +90,13 @@ def _progress(run_dir: Path, lines: int = 40) -> list[str]:
 
 def _listing(log_dir: Path, jobs: JobManager | None, limit: int | None = None) -> list[dict]:
     running = jobs.running_ids() if jobs else set()
-    return [{**r.to_dict(), "running": r.id in running} for r in list_runs(log_dir, limit)]
+    out = []
+    for r in list_runs(log_dir, limit):
+        item = {**r.to_dict(), "running": r.id in running}
+        if item["running"] or r.status == "gate-pending":  # 지금 어느 stage 인지(끝난 실행은 계산하지 않는다)
+            item["current"] = compute_flow(Path(r.log_dir), running=item["running"])["current"]
+        out.append(item)
+    return out
 
 
 def _detail(log_dir: Path, run_id: str, jobs: JobManager | None) -> dict | None:
@@ -100,7 +107,8 @@ def _detail(log_dir: Path, run_id: str, jobs: JobManager | None) -> dict | None:
     steps = result.get("steps") if isinstance(result.get("steps"), list) else []
     return {"run": summarize_run(d).to_dict(), "meta": _read_json(d / "meta.json"), "steps": steps,
             "logs": [p.name for _, _, _, p in _log_files(d)], "running": bool(jobs and jobs.is_running(run_id)),
-            "pendingGate": result.get("pendingGate") if isinstance(result.get("pendingGate"), dict) else None, "progress": _progress(d)}
+            "pendingGate": result.get("pendingGate") if isinstance(result.get("pendingGate"), dict) else None, "progress": _progress(d),
+            "flow": compute_flow(d, running=bool(jobs and jobs.is_running(run_id)))}
 
 
 def route(log_dir: Path, target: str, jobs: JobManager | None = None, preview: PreviewManager | None = None) -> tuple[int, object]:
