@@ -67,7 +67,7 @@ class TestValidate:
         assert validate_profile(Profile(name=name))
 
     def test_key_value_pasted_into_env_name_is_rejected(self):
-        errs = validate_profile(Profile(name="p", base_url="http://127.0.0.1:1", api_key_env="freellmapi-0a280f02a5888d9b"))
+        errs = validate_profile(Profile(name="p", base_url="http://127.0.0.1:1", api_key_env="freellmapi-0000aaaa1111bbbb"))
         assert any("환경 변수 이름" in e for e in errs)
 
     def test_base_url_rules(self):
