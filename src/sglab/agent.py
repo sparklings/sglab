@@ -41,9 +41,12 @@ _MAX_SYSTEM_PROMPT = 24_000  # Windows 명령줄 길이 한도(약 32k)에 여�
 class AgentError(Exception):
     """에이전트 호출 실패. status 는 시뮬레이션 종료 상태로 쓰인다(agent-error, agent-timeout, agent-not-found)."""
 
-    def __init__(self, status: str, message: str):
+    def __init__(self, status: str, message: str, *, cost_usd: float | None = None, usage: dict | None = None):
         super().__init__(message)
         self.status = status
+        # 실패한 호출이 쓴 비용(D59). 에이전트가 보고했으면 금액, 알 수 없으면 None. usage 는 알 수 있는 부분 토큰.
+        self.cost_usd = cost_usd
+        self.usage = usage or {}
 
 
 def tools_for_role(role: str | None) -> tuple[str, ...]:
@@ -170,6 +173,28 @@ def _parse_events(out: str) -> list[dict]:
     return [obj] if isinstance(obj, dict) else []
 
 
+def partial_usage(events: list[dict]) -> dict:
+    """끝까지 가지 못한 호출의 부분 토큰 사용량: assistant 메시지(id 별 마지막 값)의 usage 를 합친다."""
+    by_id: dict[str, dict] = {}
+    for i, e in enumerate(events):
+        msg = e.get("message") if e.get("type") == "assistant" else None
+        if isinstance(msg, dict) and isinstance(msg.get("usage"), dict):
+            by_id[str(msg.get("id") or f"#{i}")] = msg["usage"]
+    total: dict = {}
+    for u in by_id.values():
+        for k, v in normalize_usage(u).items():
+            total[k] = total.get(k, 0) + int(v or 0)
+    return total
+
+
+def _failure_cost(cfg: AgentConfig, events: list[dict]) -> float | None:
+    """result 이벤트가 금액을 보고했으면 그 값(무료 모드는 0), 아니면 알 수 없음(None)."""
+    raw = next((e for e in reversed(events) if e.get("type") == "result"), None)
+    if raw is None or raw.get("total_cost_usd") is None:
+        return None
+    return 0.0 if cfg.cost_mode == "free" else float(raw["total_cost_usd"])
+
+
 def call_agent(
     cfg: AgentConfig, prompt: str, *, tools: tuple[str, ...], schema: dict, system_prompt: str = "", permission_mode: str | None = None
 ) -> AgentResult:
@@ -187,21 +212,28 @@ def call_agent(
         out_b, err_b = proc.communicate(prompt.encode("utf-8"), timeout=cfg.timeout_s)
     except subprocess.TimeoutExpired as err:
         _kill_tree(proc)
-        proc.communicate()
-        raise AgentError("agent-timeout", f"stage 타임아웃({cfg.timeout_s}초)을 넘겨 에이전트를 종료했습니다.") from err
+        try:
+            partial, _ = proc.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            partial = b""
+        events = _parse_events((partial or b"").decode("utf-8", errors="replace"))
+        raise AgentError("agent-timeout", f"stage 타임아웃({cfg.timeout_s}초)을 넘겨 에이전트를 종료했습니다.",
+                         cost_usd=_failure_cost(cfg, events), usage=partial_usage(events)) from err
     except KeyboardInterrupt:  # Ctrl+C: 자식 프로세스 트리를 남기지 않는다
         _kill_tree(proc)
         raise
     out = out_b.decode("utf-8", errors="replace")
     err_text = err_b.decode("utf-8", errors="replace")
-    if proc.returncode != 0:
-        raise AgentError("agent-error", f"에이전트가 종료 코드 {proc.returncode} 로 끝났습니다: {(err_text or out)[-500:].strip()}")
     events = _parse_events(out)
+    if proc.returncode != 0:
+        raise AgentError("agent-error", f"에이전트가 종료 코드 {proc.returncode} 로 끝났습니다: {(err_text or out)[-500:].strip()}",
+                         cost_usd=_failure_cost(cfg, events), usage=partial_usage(events))
     raw = next((e for e in reversed(events) if e.get("type") == "result"), None) or (events[-1] if len(events) == 1 else None)
     if raw is None:
         raise AgentError("agent-error", f"에이전트 출력이 JSON 이 아닙니다: {out[:300].strip()}")
     if raw.get("is_error"):
-        raise AgentError("agent-error", f"에이전트가 오류를 보고했습니다: {str(raw.get('result', ''))[:500]}")
+        raise AgentError("agent-error", f"에이전트가 오류를 보고했습니다: {str(raw.get('result', ''))[:500]}",
+                         cost_usd=_failure_cost(cfg, events), usage=normalize_usage(raw.get("usage")) or partial_usage(events))
     structured = raw.get("structured_output")
     if structured is None:  # 일부 버전은 result 문자열에 JSON 을 담는다
         try:

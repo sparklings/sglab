@@ -339,7 +339,7 @@ class TestFailures:
         assert trace.status == status and "implement" in trace.message
         assert [s.stage for s in trace.steps][-1] == "implement" or trace.steps[-1].stage == "triage"
         log = json.loads((tmp_path / "log" / "02-implement-work.json").read_text(encoding="utf-8"))
-        assert log["status"] == status and "costUsd" not in log
+        assert log["status"] == status and log["costUsd"] is None and log["costKnown"] is False  # 비용을 모르면 0 이 아니라 알 수 없음(D59)
 
 
 # ---- CLI ----

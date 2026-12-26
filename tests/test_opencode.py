@@ -162,6 +162,24 @@ class TestCall:
             call_backend(config(tmp_path), "p", tools=READ_TOOLS, schema=SCHEMA)
         assert err.value.status == "agent-error"
 
+    def test_failed_call_keeps_the_reported_step_cost(self, tmp_path, fake):
+        fake({"error": {"name": "ProviderError", "message": "401"}, "text": "", "cost": 0.25})  # step_finish 가 금액을 보고했다
+        with pytest.raises(AgentError) as err:
+            call_backend(config(tmp_path), "p", tools=READ_TOOLS, schema=SCHEMA)
+        assert err.value.cost_usd == pytest.approx(0.25) and err.value.usage["inputTokens"] == 100
+
+    def test_failed_call_without_a_step_report_is_unknown(self, tmp_path, fake):
+        fake({"exit": 3, "stderr": "boom"})
+        with pytest.raises(AgentError) as err:
+            call_backend(config(tmp_path), "p", tools=READ_TOOLS, schema=SCHEMA)
+        assert err.value.cost_usd is None
+
+    def test_free_mode_failure_costs_nothing(self, tmp_path, fake):
+        fake({"error": {"name": "X", "message": "m"}, "text": "", "cost": 0.25})
+        with pytest.raises(AgentError) as err:
+            call_backend(config(tmp_path, cost_mode="free"), "p", tools=READ_TOOLS, schema=SCHEMA)
+        assert err.value.cost_usd == 0.0
+
     def test_timeout_kills_the_process(self, tmp_path, fake):
         fake({"sleep": 30})
         with pytest.raises(AgentError) as err:

@@ -144,6 +144,20 @@ def _denial(ev: dict) -> str | None:
     return None
 
 
+def _json_events(out: str) -> list[dict]:
+    events = []
+    for line in out.splitlines():
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(obj, dict):
+                events.append(obj)
+    return events
+
+
 def _run_once(cfg: AgentConfig, cmd: list[str], env: dict[str, str], message: str, deadline: float) -> list[dict]:
     cfg.workdir.mkdir(parents=True, exist_ok=True)
     try:
@@ -155,30 +169,42 @@ def _run_once(cfg: AgentConfig, cmd: list[str], env: dict[str, str], message: st
         out_b, err_b = proc.communicate(message.encode("utf-8"), timeout=remaining)
     except subprocess.TimeoutExpired as err:
         _kill_tree(proc)
-        proc.communicate()
-        raise AgentError("agent-timeout", f"stage 타임아웃({cfg.timeout_s}초)을 넘겨 에이전트를 종료했습니다.") from err
+        try:
+            partial, _ = proc.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            partial = b""
+        fail = AgentError("agent-timeout", f"stage 타임아웃({cfg.timeout_s}초)을 넘겨 에이전트를 종료했습니다.")
+        fail.events = _json_events((partial or b"").decode("utf-8", errors="replace"))  # 실패 비용 집계용(D59)
+        raise fail from err
     except KeyboardInterrupt:
         _kill_tree(proc)
         raise
     out, err_text = out_b.decode("utf-8", errors="replace"), err_b.decode("utf-8", errors="replace")
-    events = []
-    for line in out.splitlines():
-        line = line.strip()
-        if line.startswith("{"):
-            try:
-                obj = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(obj, dict):
-                events.append(obj)
+    events = _json_events(out)
+
+    def fail(msg: str) -> AgentError:
+        err = AgentError("agent-error", msg)
+        err.events = events
+        return err
+
     if proc.returncode != 0:
-        raise AgentError("agent-error", f"에이전트가 종료 코드 {proc.returncode} 로 끝났습니다: {(err_text or out)[-500:].strip()}")
+        raise fail(f"에이전트가 종료 코드 {proc.returncode} 로 끝났습니다: {(err_text or out)[-500:].strip()}")
     for ev in events:
         if ev.get("type") == "error":
-            raise AgentError("agent-error", f"에이전트가 오류를 보고했습니다: {json.dumps(ev.get('error') or ev, ensure_ascii=False)[:500]}")
+            raise fail(f"에이전트가 오류를 보고했습니다: {json.dumps(ev.get('error') or ev, ensure_ascii=False)[:500]}")
     if not events:
         raise AgentError("agent-error", f"에이전트 출력이 JSON 이 아닙니다: {(out or err_text)[:300].strip()}")
     return events
+
+
+def _with_cost(cfg: AgentConfig, err: AgentError, events: list[dict]) -> AgentError:
+    """실패한 호출에 지금까지 쓴 토큰·금액을 붙인다(D59). 단계 보고(step_finish)가 하나도 없으면 금액은 알 수 없음(None)."""
+    if events:
+        usage, cost, steps, _ = opencode_usage(events)
+        err.usage = usage
+        if steps:
+            err.cost_usd = 0.0 if cfg.cost_mode == "free" else cost
+    return err
 
 
 def call_opencode(
@@ -196,7 +222,10 @@ def call_opencode(
     text = ""
     session = ""
     for attempt in range(2):  # 형식이 틀리면 같은 세션에서 한 번 고쳐 쓰게 한다
-        events = _run_once(cfg, build_command(cfg, session or None), env, message, deadline)
+        try:
+            events = _run_once(cfg, build_command(cfg, session or None), env, message, deadline)
+        except AgentError as err:
+            raise _with_cost(cfg, err, all_events + list(getattr(err, "events", []))) from err
         all_events += events
         session = next((str(e["sessionID"]) for e in events if e.get("sessionID")), session)
         texts = [str((e.get("part") or {}).get("text") or "") for e in events if e.get("type") == "text"]
@@ -208,7 +237,7 @@ def call_opencode(
             why = "JSON 객체를 찾지 못했습니다" if structured is None else f"필수 항목이 없습니다: {', '.join(_missing(structured, schema))}"
             message = f"직전 응답이 형식에 맞지 않습니다({why}). 같은 결과를 지정한 JSON 스키마에 맞는 JSON 객체 하나만 ```json 코드 블록으로 다시 출력하세요."
             continue
-        raise AgentError("agent-error", "에이전트의 마지막 응답이 요구한 JSON 형식이 아닙니다: " + (text[:300].strip() or "(빈 응답)"))
+        raise _with_cost(cfg, AgentError("agent-error", "에이전트의 마지막 응답이 요구한 JSON 형식이 아닙니다: " + (text[:300].strip() or "(빈 응답)")), all_events)
     usage, cost, steps, reason = opencode_usage(all_events)
     model = model_ref(cfg)
     free = cfg.cost_mode == "free"

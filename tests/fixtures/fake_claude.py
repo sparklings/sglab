@@ -37,6 +37,9 @@ def main() -> int:
         return 9
     resp = script[key]
 
+    if "early_stdout" in resp:  # 타임아웃 전에 이미 나간 출력(부분 사용량 시험용)
+        sys.stdout.buffer.write(resp["early_stdout"].encode("utf-8"))
+        sys.stdout.buffer.flush()
     if "sleep" in resp:
         time.sleep(resp["sleep"])
     if "exit" in resp:

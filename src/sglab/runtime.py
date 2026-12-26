@@ -135,6 +135,14 @@ class Trace:
             tail += f"\n에이전트 호출 {self.meta.get('agentCalls', 0)}회, 총 비용 ${self.meta.get('totalCostUsd', 0):.4f}"
             if self.meta.get("replayedCalls"):
                 tail += f" (이어하기: 이전 결과 {self.meta['replayedCalls']}회 재사용, 이번 실행 비용 ${self.meta.get('newCostUsd', 0):.4f})"
+            fc = self.meta.get("failedCalls")
+            if fc:  # 실패한 호출도 비용을 쓴다(D59): 알 수 있는 금액은 총 비용에 이미 들어 있고, 모르는 호출은 추정치를 따로 보인다
+                tail += f"\n실패한 호출 {fc['count']}회(알려진 비용 ${fc['knownCostUsd']:.4f}은 총 비용에 포함"
+                if fc.get("unknownCostCalls"):
+                    tail += f", 비용을 알 수 없는 {fc['unknownCostCalls']}회는 추정 ${fc.get('estimatedUnknownCostUsd', 0):.4f} 이며 총 비용에 불포함"
+                tail += ")"
+            if self.meta.get("overshootUsd"):
+                tail += f"\n비용 상한을 ${self.meta['overshootUsd']:.4f} 넘겼습니다(상한은 호출 전에만 확인합니다)."
         return "\n".join([*lines, tail])
 
 

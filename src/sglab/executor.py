@@ -80,6 +80,7 @@ class Replay:
 
     events: list[dict] = field(default_factory=list)  # {"kind": work|decide|gate, "stage", ...}
     last_seq: int = 0  # 기록 파일의 가장 큰 번호(오류 기록 포함). 새 기록은 이 번호 다음부터 붙는다.
+    failed: list[dict] = field(default_factory=list)  # 실패한 호출 기록의 {costUsd(None=알 수 없음), usage}(D59)
 
 
 def load_replay(log_dir: Path | None) -> Replay:
@@ -96,6 +97,7 @@ def load_replay(log_dir: Path | None) -> Replay:
         replay.last_seq = max(replay.last_seq, n)
         data = json.loads(path.read_text(encoding="utf-8"))
         if "error" in data:
+            replay.failed.append({"costUsd": data.get("costUsd"), "usage": dict(data.get("partialUsage") or {})})
             continue
         kind = data.get("kind")
         if kind == "gate":
@@ -164,9 +166,16 @@ class AgentExecutor:
         self._decisions: list[str] = []  # 방금 끝난 작업 호출이 보고한 해석(N7). gate() 가 사람에게 보여 준다
         self.pending_gate: dict | None = None  # gate-pending 으로 멈췄을 때 기다리는 게이트(웹 UI 가 응답 폼을 만든다)
         self.replayed_cost = 0.0
+        self.failed_calls = 0  # 실패한 호출(재시도 포함)의 수와 비용(D59)
+        self.failed_known_cost = 0.0
+        self.failed_unknown = 0  # 비용을 알 수 없는 실패 호출 수
+        self.failed_usage: dict[str, int] = {}
+        self._avg_cost_floor = 0.0
         self._was_replay = False
         self.usage_total: dict[str, int] = {}  # 호출 전체의 토큰 합계(이어하기로 재사용한 호출 포함, D49)
         self.cost_bases: set[str] = set()
+        for f in (replay.failed if replay else []):  # 이어하기: 이전 실행의 실패 비용도 누적에 넣는다
+            self._record_failure(f.get("costUsd"), f.get("usage") or {}, replayed=True)
 
     @classmethod
     def from_factory(cls, root: str | Path, **kwargs: Any) -> AgentExecutor:
@@ -187,7 +196,32 @@ class AgentExecutor:
             out |= {"usage": dict(self.usage_total), "costBasis": ",".join(sorted(self.cost_bases)) or "unknown"}
         if self.replayed:  # 이어하기: 누적 값과 이번 실행에서 새로 쓴 비용을 구분한다
             out |= {"replayedCalls": self.replayed, "newCostUsd": round(self.total_cost - self.replayed_cost, 6)}
+        if self.failed_calls:  # 실패한 호출의 비용은 totalCostUsd 에 이미 들어 있다(알 수 있는 만큼). 모르는 호출은 추정치를 따로 보인다
+            out["failedCalls"] = {
+                "count": self.failed_calls, "knownCostUsd": round(self.failed_known_cost, 6), "unknownCostCalls": self.failed_unknown,
+                "usage": dict(self.failed_usage), "estimatedUnknownCostUsd": round(self._unknown_estimate(), 6),
+            }
+        if self.max_cost is not None and self.total_cost > self.max_cost:
+            out["overshootUsd"] = round(self.total_cost - self.max_cost, 6)
         return out
+
+    def _record_failure(self, cost: float | None, usage: dict, *, replayed: bool = False) -> None:
+        self.failed_calls += 1
+        if cost is None:
+            self.failed_unknown += 1
+        else:
+            self.failed_known_cost += cost
+            self.total_cost += cost
+            if replayed:
+                self.replayed_cost += cost
+        for k, v in usage.items():
+            self.failed_usage[k] = self.failed_usage.get(k, 0) + int(v or 0)
+
+    def _unknown_estimate(self) -> float:
+        """비용을 알 수 없는 실패 호출의 추정액: 이번 실행에서 끝난 호출의 평균 비용(없으면 0) × 호출 수. 합계에는 더하지 않는다."""
+        done = self.calls - self.replayed - self.failed_calls
+        base = (self.total_cost - self.failed_known_cost) / done if done > 0 else 0.0
+        return base * self.failed_unknown
 
     def run_stage(self, ctx: StageContext) -> StageOutcome:
         role = self.workers.get(ctx.worker, {}).get("role")
@@ -457,7 +491,10 @@ class AgentExecutor:
                 result = self.agent(self.config, prompt, tools=tools, schema=schema, system_prompt=system, permission_mode=permission_mode)
                 break
             except AgentError as err:
-                self._log(ctx, kind, {"prompt": prompt, "systemPrompt": system, "tools": list(tools), "error": str(err), "status": err.status})
+                self._record_failure(err.cost_usd, err.usage)
+                self._log(ctx, kind, {"prompt": prompt, "systemPrompt": system, "tools": list(tools), "error": str(err), "status": err.status,
+                                      "costUsd": err.cost_usd, "costKnown": err.cost_usd is not None, "partialUsage": err.usage,
+                                      "durationMs": int((time.monotonic() - started) * 1000)})
                 if attempt < attempts and err.status in RETRYABLE:  # 일시적일 수 있는 실패만 다시 시도한다(실패 기록은 남는다)
                     self.say(f"  ⚠ {err.status}: {err}  → 잠시 뒤 다시 시도합니다")
                     self.sleep(min(30, 2 * attempt))
@@ -484,8 +521,14 @@ class AgentExecutor:
 
     def _check_cost(self, ctx: StageContext) -> None:
         """새 호출을 시작하기 전에 누적 비용이 상한에 닿았으면 멈춘다(이어하기로 재사용한 비용도 센다). 넘는 폭은 호출 한 번 이내."""
-        if self.max_cost is not None and self.total_cost >= self.max_cost:
-            raise ExecutionStop("cost-limit", f"누적 비용 ${self.total_cost:.4f} 이(가) 상한 ${self.max_cost:g} 에 닿아 stage '{ctx.name}' 전에 멈췄습니다. "
+        if self.max_cost is None:
+            return
+        est = self._unknown_estimate()  # 비용을 모르는 실패 호출은 평균 비용으로 어림해 한도 판단에만 쓴다(D59)
+        if self.total_cost + est >= self.max_cost:
+            over = self.total_cost - self.max_cost
+            note = f" 비용을 알 수 없는 실패 호출 {self.failed_unknown}건은 추정 ${est:.4f} 로 셌습니다." if est else ""
+            over_txt = f" 상한을 ${over:.4f} 넘겼습니다(상한은 호출 전에만 확인하므로 호출 한 번분까지 넘을 수 있습니다)." if over > 0 else ""
+            raise ExecutionStop("cost-limit", f"누적 비용 ${self.total_cost:.4f} 이(가) 상한 ${self.max_cost:g} 에 닿아 stage '{ctx.name}' 전에 멈췄습니다.{over_txt}{note} "
                                               "상한을 올려 --resume 으로 이어할 수 있습니다.")
 
     def _next_event(self, kind: str, ctx: StageContext, gate: str | None = None) -> dict | None:
