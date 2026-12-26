@@ -31,7 +31,7 @@ OFS(Open Factory Spec) v0.2.0 을 기반으로 **sglab 이라는 소프트웨어
 | ⑨ 웹 UI | 요청·게이트 응답·이어하기·취소, 토큰·Origin·loopback 검사, 큐 | 낮음~중간 | 낮음→ | 사용자 인증 없음(로컬 가정), 진행이 폴링. 실행 중단 버튼 있음(D45) |
 | ⑩ 다중 요청 | 한 번에 하나 + FIFO 큐 20개, 영속(D42) | 낮음~중간 | 낮음→ | 동시 실행 없음, 우선순위·작업 폴더 분리 없음 |
 | ⑪ 운영 | 비용 상한, 재시도, verify 상한, 게이트 타임아웃. 모두 옵트인 | 낮음~중간 | 없음→ | 알림·자동 재개 없음, 비용 상한이 호출 **전**에만 걸림. 서버 재시작 시 큐 복구와 끊긴 실행 정리(`interrupted`)는 있다(D45) |
-| ⑫ 일반화 | CLI·API 전용·데이터 처리·웹 앱 4종류, 모델 haiku·sonnet-5-5, 백엔드 claude·프록시·opencode 에서 완료·verify 통과(docs/n3-measurements.md) | 낮음~중간 | 낮음→ | 종류별 1회씩이고 복잡한 요청(여러 기능·기존 코드 수정)은 안 해 봄. Python·uv 프로젝트만 지원 |
+| ⑫ 일반화 | CLI·API 전용·데이터 처리·웹 앱 4종류, 모델 haiku·sonnet-5-5, 백엔드 claude·프록시·opencode 에서 완료·verify 통과(docs/n3-measurements.md) | 낮음~중간 | 낮음→ | 종류별 1회씩. 기존 코드 수정(기능 추가)도 3건 통과(docs/m1-measurements.md)했으나 여러 기능이 얽힌 요청은 안 해 봄. Python·uv 프로젝트만 지원 |
 
 ### 평가 요약
 
