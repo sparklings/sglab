@@ -19,7 +19,7 @@ from sglab.settings import load, settings_path
 
 SECRET = "super-secret-key-value-999"
 AGENTS = [{"name": "claude", "installed": True, "version": "2.1.0", "supported": True},
-          {"name": "opencode", "installed": True, "version": "1.0", "supported": False}]
+          {"name": "opencode", "installed": True, "version": "1.0", "supported": True}]
 
 
 @pytest.fixture(autouse=True)
@@ -48,7 +48,7 @@ FORM = {"name": "freellm", "backend": "claude", "model": "claude-sonnet-4-5", "b
 def test_read_only_page_lists_profiles_and_agents_without_forms(ro, monkeypatch):
     monkeypatch.setenv("WEB_TEST_KEY", SECRET)
     code, headers, html = ro.request("GET", "/settings")
-    assert code == 200 and "default" in html and "opencode" in html and "아직 지원하지 않음" in html
+    assert code == 200 and "default" in html and "opencode" in html and "하나를 골라 씁니다" in html and "gemini" not in html
     assert "/ui/settings/save" not in html and "읽기 전용" in html and SECRET not in html
 
 

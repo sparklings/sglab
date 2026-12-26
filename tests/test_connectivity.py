@@ -101,10 +101,10 @@ class TestDetect:
     def test_finds_commands_and_versions_and_marks_supported(self, tmp_path):
         fake = tmp_path / "fakeagent.py"
         fake.write_text("print('fakeagent 9.9.9')\n", encoding="utf-8")
-        found = detect_agents({"claude": (sys.executable, str(fake)), "gemini": ("no-such-command-xyz",)})
+        found = detect_agents({"claude": (sys.executable, str(fake)), "other": ("no-such-command-xyz",)})
         by = {a["name"]: a for a in found}
         assert by["claude"]["installed"] and by["claude"]["version"] == "fakeagent 9.9.9" and by["claude"]["supported"] is True
-        assert by["gemini"]["installed"] is False and by["gemini"]["version"] is None and by["gemini"]["supported"] is False
+        assert by["other"]["installed"] is False and by["other"]["version"] is None and by["other"]["supported"] is False
 
     def test_a_hanging_version_command_times_out(self, tmp_path):
         slow = tmp_path / "slow.py"

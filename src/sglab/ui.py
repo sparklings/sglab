@@ -415,7 +415,9 @@ def settings_page(view: dict, agents: list[dict], *, control: bool, token: str, 
     arows = "".join(
         f'<tr><td>{esc(a["name"])}</td><td>{("설치됨 " + esc(a["version"] or "")) if a["installed"] else "<span class=mut>없음</span>"}</td>'
         f'<td>{"sglab 이 실행할 수 있음" if a["supported"] else "<span class=mut>아직 지원하지 않음</span>"}</td></tr>' for a in agents)
-    parts += ["<h2>이 PC 의 코딩 에이전트</h2>", f"<table><tr><th>이름</th><th>상태</th><th>sglab</th></tr>{arows}</table>", "</main>"]
+    parts += ["<h2>이 PC 의 코딩 에이전트</h2>", f"<table><tr><th>이름</th><th>상태</th><th>sglab</th></tr>{arows}</table>",
+              '<p class="mut">백엔드는 <b>Claude Code</b> 와 <b>opencode</b> 중 하나를 골라 씁니다. 다른 코딩 에이전트는 감지하지 않으며 아직 지원하지 않습니다. '
+              "나중에 <code>backends.py</code> 의 백엔드 표에 호출 함수를 추가하면 이 화면의 백엔드 선택과 감지에 나타나도록 확장할 수 있습니다.</p>", "</main>"]
     return page("설정 · sglab", "".join(parts))
 
 

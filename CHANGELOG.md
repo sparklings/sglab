@@ -4,6 +4,9 @@
 
 ## [Unreleased]
 
+### Changed
+- 지원 백엔드 고정(D54): 코딩 에이전트는 Claude Code 와 opencode 두 가지(하나를 골라 사용)이고, gemini·codex·aider 는 감지하지 않는다. 설정 화면에는 확장 방법만 안내한다.
+
 ### Added
 - opencode 백엔드(E4): 프로필의 `--backend opencode` 로 stage 를 opencode 에 맡긴다. 권한은 opencode 권한 규칙(전체 거부 후 역할별 허용)으로 걸어 작업 폴더 밖 접근과 허용 목록 밖 셸 명령을 막고(실측 확인), 설정은 호출마다 환경 변수로 격리한다. 호환 서버(FreeLLMAPI 등)를 직접 제공자로 정의하거나(키는 환경 변수 이름으로만) 사용자의 opencode 설정·모델을 쓴다. 구조화 응답은 JSON 블록 파싱 + 한 번 보정 요청. 모델 이름에서 셸 메타문자를 거절한다. 원격 `--server` 는 지원하지 않는다. 결정 D53.
 - 환경설정(E3): 에이전트 프로필(백엔드·모델·호환 서버 주소·키 환경 변수 **이름**·비용 처리)을 `.sglab/settings.json` 에 두고, `sglab settings list|detect|test|use|set|remove` 와 `run --profile`, 웹 `/settings`(프로필 표·추가/수정·사용·삭제·연결 시험·이 PC 의 코딩 에이전트)로 다룬다. Claude Code 를 FreeLLMAPI 같은 호환 서버에 붙이는 것은 프로필만으로 된다. 키 값은 어디에도 저장·표시하지 않고, 이어하기는 처음 프로필을 쓴다. 연결 시험은 모델 수와 월 사용량을 보이며 서버가 상한을 주지 않으면 잔여량은 "알 수 없음"이다. 결정 D52.

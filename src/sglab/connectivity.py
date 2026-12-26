@@ -21,7 +21,8 @@ from concurrent.futures import ThreadPoolExecutor
 from .backends import BACKENDS
 from .settings import Profile, openai_base
 
-KNOWN_AGENTS: dict[str, tuple[str, ...]] = {n: (n,) for n in ("claude", "opencode", "gemini", "codex", "aider")}
+# 감지·지원 대상은 sglab 이 실행할 수 있는 두 가지로 고정한다(D54). 다른 에이전트는 `backends.BACKENDS` 에 추가해 확장한다.
+KNOWN_AGENTS: dict[str, tuple[str, ...]] = {n: (n,) for n in ("claude", "opencode")}
 _MAX_BODY = 4_000_000
 
 

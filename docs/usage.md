@@ -113,7 +113,7 @@ uv run sglab run <팩토리 루트> (--request "<요청>" | --request-file <파�
 ```
 
 요청 하나를 blueprint 끝까지 **실제 에이전트(Claude Code CLI)** 로 실행한다. **비용이 들고, 격리가 없어 사용자 계정 권한으로 돈다.**
-규칙은 [decisions.md](decisions.md) 의 D26~D53 이다.
+규칙은 [decisions.md](decisions.md) 의 D26~D54 이다.
 
 | 인자·옵션 | 뜻 |
 |---|---|
@@ -165,7 +165,7 @@ uv run sglab run factory --resume latest --gate-answer schema_signoff=approved -
 `run` 이 어떤 에이전트·모델·서버를 쓰는지는 프로필로 정한다. 설정은 `.sglab/settings.json`(git 제외)에 저장되고, **키 값은 저장하지 않는다** — 키를 담은 환경 변수의 **이름**만 적는다(결정 D52).
 
 ```powershell
-uv run sglab settings detect                      # 이 PC 의 코딩 에이전트(claude·opencode·gemini …)
+uv run sglab settings detect                      # 이 PC 의 코딩 에이전트(claude·opencode)
 $env:FREELLMAPI_KEY = "..."                       # 키는 환경 변수로(서버·터미널을 연 쪽에서)
 uv run sglab settings set freellm --model claude-sonnet-4-5 `
   --base-url http://127.0.0.1:31415/v1 --api-key-env FREELLMAPI_KEY --cost-mode free
@@ -177,7 +177,7 @@ uv run sglab run factory --request "..." --profile freellm
 - 웹 화면은 `/settings`(프로필 표, 추가·수정·사용·삭제, 연결 시험). 변경은 `serve --control` 에서만 된다.
 - `--cost-mode free` 는 무료 모델용이다. claude 가 보고하는 정가 환산 금액은 청구되지 않으므로 금액을 0 으로 기록하고 참고값(`listCostUsd`)으로만 남긴다.
 - 주소를 쓰는 프로필은 프롬프트와 작업 폴더의 내용이 그 서버로 전송된다. 실행 확인 문구에 목적지가 나온다.
-- 이어하기는 처음 실행의 프로필을 쓴다. 실행할 수 있는 백엔드는 `claude` 와 `opencode` 이다(gemini 등은 감지만 한다).
+- 이어하기는 처음 실행의 프로필을 쓴다. 실행할 수 있는 백엔드는 `claude`(Claude Code) 와 `opencode` 두 가지이며 하나를 골라 쓴다. 다른 에이전트는 감지하지 않는다(D54).
 - **opencode 로 돌리기(D53):**
   ```powershell
   # 호환 서버를 직접 제공자로 쓴다(사용자 전역 opencode 설정과 격리). 모델은 서버의 모델 id
