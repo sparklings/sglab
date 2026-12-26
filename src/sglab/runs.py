@@ -43,6 +43,7 @@ class RunSummary:
     overshoot: float = 0.0
     message: str = ""
     schema_version: int = 0
+    models: list[dict] = field(default_factory=list)  # 실제로 쓴 모델과 비용(D67), 비용 큰 순. 모델을 안 정했을 때 기본 모델이 무엇이었는지 보인다
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -105,11 +106,24 @@ def _count_quality(s: RunSummary, steps: list[dict]) -> None:
     s.warnings = sum(1 for c in last_checks if isinstance(c, dict) and not c.get("ok", True) and not c.get("blocking", True))
 
 
+def _models_used(logs: list[tuple[str, str, dict]]) -> list[dict]:
+    """호출 기록의 `models`(모델별 사용량)를 모아 모델별 비용 합계를 비용 큰 순으로 돌려준다(D67)."""
+    total: dict[str, float] = {}
+    for _, kind, data in logs:
+        if kind not in ("work", "decide") or not isinstance(data.get("models"), list):
+            continue
+        for m in data["models"]:
+            if isinstance(m, dict) and m.get("model"):
+                total[str(m["model"])] = total.get(str(m["model"]), 0.0) + float(m.get("costUsd") or 0.0)
+    return [{"model": k, "costUsd": round(v, 6)} for k, v in sorted(total.items(), key=lambda kv: -kv[1])]
+
+
 def summarize_run(d: Path) -> RunSummary:
     meta, result = _read_json(d / "meta.json"), _read_json(d / "run.json")
     s = RunSummary(id=d.name, log_dir=str(d.resolve()), request=str(meta.get("request", "")),
                    started_at=str(meta.get("startedAt", "")), model=str(meta.get("model") or ""))
     logs = [(stage, kind, _read_json(p)) for _, stage, kind, p in _log_files(d)]
+    s.models = _models_used(logs)
     called = [(stage, kind, data) for stage, kind, data in logs if kind in ("work", "decide") and not data.get("error")]
     steps = result.get("steps")
     if isinstance(steps, list):
@@ -161,6 +175,8 @@ def format_runs(runs: list[RunSummary]) -> str:
         extra = f", 재사용 {r.replayed}회·이번 ${r.new_cost:.4f}" if r.replayed and r.new_cost is not None else ""
         lines.append(f"{r.id}  {r.status:<13} ${r.cost:.4f}  호출 {r.calls}  루프 {r.loops}{extra}")
         lines.append(f"    경로: {' → '.join(r.path) or '(없음)'}")
+        if r.models:
+            lines.append("    모델: " + ", ".join(f"{m['model']} ${m['costUsd']:.4f}" for m in r.models) + ("" if r.model else "  (모델 미지정 — CLI 기본)"))
         if r.tag or r.release:
             lines.append(f"    산출물: {r.tag or '-'}" + (f"  커밋 {r.commit[:8]}" if r.commit else "") + (f"  릴리즈 {r.release}" if r.release else ""))
         if r.verdicts:

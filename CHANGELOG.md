@@ -5,6 +5,7 @@
 ## [Unreleased]
 
 ### Changed
+- 실행이 실제로 쓴 모델 표시(D67): `runs` 텍스트·`/api/runs`·대시보드 실행 표·상세에 모델별 비용을 보인다(모델 미지정이면 CLI 기본 모델 표시).
 - 모델 미지정 경고(D66): `run` 시작 요약, `serve --control` 시작·새 요청 폼에서 모델이 정해지지 않았음을 경고한다(비메모 실측에서 기본 모델이 3~4배 비쌌던 일). `workspace/` 의 이전 결과물은 `.sglab/archive/workspace-memo-20261226/` 로 옮기고 README 를 결과물 중립으로 고쳤다.
 - 비메모 웹 앱 실측(docs/nonmemo-measurements.md): 회의실 예약·재고 JSON API 가 각각 $0.90·$0.84 로 첫 시도에 릴리즈까지 완료. 결과물 중립(D65)이 실제 에이전트 실행에서 확인됐다.
 - 결과물 중립(D65, 전체 점검): 팩토리 이름·스킬(`memo-app-layout`→`web-app-layout`)·stage/워커 문구·요청 예시에서 메모 앱 전용 표현을 뺐고, 점검 도구(`probe_deliverable.py`)가 앱의 `url_map`·폼에서 시험 대상을 찾도록 바꿨다(인자 없는 GET 의 5xx 도 실패). 패키지 설명·문서의 "학습용" 표현을 정리하고 README·usage 를 D59~D64 에 맞게 고쳤다.

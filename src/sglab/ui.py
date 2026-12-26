@@ -368,6 +368,22 @@ def _gates_section(gates: list[dict], control: bool, token: str) -> str:
     return "<h2>응답을 기다리는 게이트</h2>" + "".join(_gate_form(token, g["runId"], g) for g in gates)
 
 
+def _models_text(r: dict) -> str:
+    used = ", ".join(m["model"] for m in (r.get("models") or []))
+    return used + ("" if r.get("model") or not used else " (미지정, CLI 기본)") if used else (r.get("model") or "기본")
+
+
+def _models_cell(r: dict) -> str:
+    """실행이 실제로 쓴 모델(D67). 모델을 정하지 않았으면 CLI 기본 모델이었다는 표시를 붙인다."""
+    models = r.get("models") or []
+    if not models:
+        return "<td>–</td>"
+    names = "<br>".join(f"{esc(m['model'])} <span class=\"mut\">{money(m['costUsd'])}</span>" for m in models[:3])
+    more = f' <span class="mut">외 {len(models) - 3}</span>' if len(models) > 3 else ""
+    flag = "" if r.get("model") else '<div class="path">기본 모델(미지정)</div>'
+    return f'<td class="path">{names}{more}{flag}</td>'
+
+
 def _runs_table(runs: list[dict]) -> str:
     if not runs:
         return '<p class="mut">아직 실행 기록이 없습니다.</p>'
@@ -381,9 +397,10 @@ def _runs_table(runs: list[dict]) -> str:
             f'<td>{badge(r["status"], r.get("running", False))}' + (f'<div class="path">지금: {esc(r["current"])}</div>' if r.get("current") else "") + "</td>"
             f'<td class="num">{money(r.get("cost"))}<div class="bar" style="width:{width}%"></div></td>'
             f'<td class="num">{esc(r.get("calls"))}</td><td class="num">{esc(r.get("loops"))}</td>'
+            + _models_cell(r) +
             f'<td class="path">{esc(" → ".join(r.get("path") or []))}<div>{esc(extra)}</div></td></tr>'
         )
-    return ('<table><tr><th>실행</th><th>상태</th><th class="num">비용</th><th class="num">호출</th><th class="num">되돌림</th><th>경로 · 산출물</th></tr>'
+    return ('<table><tr><th>실행</th><th>상태</th><th class="num">비용</th><th class="num">호출</th><th class="num">되돌림</th><th>모델</th><th>경로 · 산출물</th></tr>'
             + "".join(rows) + "</table>")
 
 
@@ -725,7 +742,7 @@ def run_page(detail: dict, *, control: bool, token: str, msg: str | None = None)
         parts.append(f'<form method="post" action="/ui/runs/{esc(r["id"])}/resume"><input type="hidden" name="token" value="{esc(token)}">'
                      '<button type="submit" class="sec">이어하기(기록된 결과는 다시 실행하지 않는다)</button></form>')
     parts.append(f'<div class="panel"><b>요청</b><p>{esc(r["request"])}</p>'
-                 f'<p class="mut">비용 {money(r["cost"])} · 호출 {esc(r["calls"])} · 되돌림 {esc(r["loops"])} · 모델 {esc(r.get("model") or "기본")} · 시작 {esc(r.get("startedAt"))}'
+                 f'<p class="mut">비용 {money(r["cost"])} · 호출 {esc(r["calls"])} · 되돌림 {esc(r["loops"])} · 모델 {esc(_models_text(r))} · 시작 {esc(r.get("startedAt"))}'
                  f'<br>작업 폴더 {esc(meta.get("workdir"))}</p></div>')
     if r.get("path"):
         parts.append(f'<p class="path">경로: {esc(" → ".join(r["path"]))}</p>')
