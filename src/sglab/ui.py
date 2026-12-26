@@ -405,7 +405,32 @@ def _queue_section(queue: list[dict], control: bool, token: str) -> str:
     return f'<h2>대기열 ({len(queue)})</h2><table><tr><th class="num">순서</th><th>종류</th><th>실행</th><th>대기 시작</th><th></th></tr>{rows}</table>'
 
 
-_PREVIEW_STATES = {"running": "실행 중", "starting": "시작 중", "stopped": "중지됨", "failed": "실패", "external": "다른 프로그램이 사용 중", "unsupported": "실행할 결과물 없음"}
+_PREVIEW_STATES = {"cli": "명령줄 도구", "running": "실행 중", "starting": "시작 중", "stopped": "중지됨", "failed": "실패", "external": "다른 프로그램이 사용 중", "unsupported": "실행할 결과물 없음"}
+
+
+def _cli_form(token: str, script: str, args: str = "--help", stdin: str = "") -> str:
+    tok = f'<input type="hidden" name="token" value="{esc(token)}">'
+    return (f'<form method="post" action="/ui/preview/run" class="feedback">{tok}'
+            f'<label class="mut">인자 <code>python {esc(script)}</code> 뒤에 붙일 것(셸을 거치지 않습니다)</label>'
+            f'<input type="text" name="args" value="{esc(args)}" maxlength="2000" style="width:100%">'
+            f'<label class="mut">표준입력(선택)</label><textarea name="stdin" rows="3" maxlength="20000">{esc(stdin)}</textarea>'
+            '<button type="submit">실행해 보기</button></form>')
+
+
+def cli_result_page(result: dict, args: str, stdin: str, *, token: str, status: dict) -> str:
+    """CLI 결과물 한 번 실행의 결과 화면(D63). 출력은 에이전트가 만든 코드의 출력이므로 이스케이프한다."""
+    code = "시간 초과로 끝냈습니다" if result.get("timedOut") else f'종료 코드 {esc(result.get("exitCode"))}'
+    cls = "completed" if result.get("exitCode") == 0 else "failed"
+    body = (
+        _header(True) + "<main><h2>명령줄 도구 실행 결과</h2>"
+        f'<div class="panel"><code>{esc(result.get("command"))}</code> <span class="badge {cls}">{code}</span>'
+        f'<h3>표준 출력</h3><pre class="code">{esc(result.get("stdout")) or "(비어 있음)"}</pre>'
+        f'<h3>표준 오류</h3><pre class="code">{esc(result.get("stderr")) or "(비어 있음)"}</pre>'
+        + ('<p class="warn">출력이 길어 일부만 보입니다.</p>' if result.get("truncated") else "")
+        + f'<p class="mut">작업 폴더에서 {esc(result.get("timeoutSec"))}초 제한으로 한 번 실행했습니다.</p></div>'
+        + _cli_form(token, str(status.get("script", "")), args, stdin) + '<p><a href="/">← 대시보드</a></p></main>'
+    )
+    return page("명령줄 도구 실행", body)
 
 
 def _preview_section(preview: dict | None, control: bool, token: str) -> str:
@@ -413,6 +438,10 @@ def _preview_section(preview: dict | None, control: bool, token: str) -> str:
     if preview is None:
         return ""
     state = preview.get("state", "")
+    if state == "cli":  # 서버가 아니라 명령줄 도구: 인자를 넣어 한 번 실행해 본다(D63)
+        form = _cli_form(token, str(preview.get("script", ""))) if control else '<p class="mut">읽기 전용 모드입니다. 실행해 보려면 <code>sglab serve --control</code> 로 시작하세요.</p>'
+        return (f'<h2>결과물 미리보기</h2><div class="panel"><span class="badge cli">명령줄 도구</span> <code>{esc(preview.get("script"))}</code>'
+                f'<p class="mut">{esc(preview.get("message"))}</p>{form}</div>')
     port = esc(preview.get("port"))
     opened = state in ("running", "external")
     link = (f'<a class="btn" href="{esc(preview.get("url"))}" target="_blank" rel="noopener noreferrer">결과물 열기 (새 창, 포트 {port}) ↗</a>' if opened

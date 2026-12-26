@@ -291,7 +291,7 @@ def make_server(log_dir: Path, host: str = "127.0.0.1", port: int = 3944, *, job
                 length = int(self.headers.get("Content-Length", "0"))
             except ValueError:
                 length = -1
-            limit = PLAN_MAX_BODY if urlsplit(self.path).path.rstrip("/").endswith("/plan") else MAX_BODY
+            limit = PLAN_MAX_BODY if urlsplit(self.path).path.rstrip("/").endswith(("/plan", "/preview/run")) else MAX_BODY
             if length < 0 or length > limit:
                 if length > 0:
                     self.rfile.read(min(length, 1_000_000))  # 보내던 쪽이 연결 오류를 보지 않게 일부를 비우고 닫는다
@@ -325,6 +325,13 @@ def make_server(log_dir: Path, host: str = "127.0.0.1", port: int = 3944, *, job
             assert jobs is not None
             run_id: str | None = None
             try:
+                if len(segs) == 3 and segs[0] in ("api", "ui") and segs[1] == "preview" and segs[2] == "run":  # CLI 결과물 한 번 실행(D63)
+                    if preview is None:
+                        raise JobError("미리보기가 설정되지 않았습니다.")
+                    result = preview.run_cli(str(data.get("args", "")), str(data.get("stdin", "")))
+                    if segs[0] == "api":
+                        return self._json(200, result)
+                    return self._html(200, ui.cli_result_page(result, str(data.get("args", "")), str(data.get("stdin", "")), token=secret, status=preview.status()))
                 if len(segs) == 3 and segs[0] in ("api", "ui") and segs[1] == "preview" and segs[2] in ("start", "stop"):
                     if preview is None:
                         raise JobError("미리보기가 설정되지 않았습니다.")
