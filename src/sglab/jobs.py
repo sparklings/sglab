@@ -52,6 +52,7 @@ class ControlConfig:
     max_cost: float | None = None
     retries: int = 0
     max_verify_failures: int | None = None
+    max_review_rounds: int | None = None
 
 
 def launch(cmd: list[str], run_dir: Path) -> subprocess.Popen:
@@ -407,7 +408,7 @@ class JobManager:
     def _base(self, mode: str, run_id: str, run_dir: Path | None = None) -> list[str]:
         c = self.config
         cmd = [sys.executable, "-m", "sglab", "run", str(c.factory), "--yes", "--format", "json", "--max-steps", str(c.max_steps)]
-        for flag, value in (("--max-cost", c.max_cost), ("--retries", c.retries or None), ("--max-verify-failures", c.max_verify_failures)):
+        for flag, value in (("--max-cost", c.max_cost), ("--retries", c.retries or None), ("--max-verify-failures", c.max_verify_failures), ("--max-review-rounds", c.max_review_rounds)):
             if value is not None:  # 서버를 시작할 때 정한 운영 안전 한도를 하위 실행에도 그대로 건다(이어하기에서도)
                 cmd += [flag, str(value)]
         if mode == "resume":

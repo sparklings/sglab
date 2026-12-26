@@ -31,6 +31,7 @@ from .runtime import ExecutionStop, ScenarioError, StageContext, StageOutcome
 from .verify import run_verify
 
 _GATE_RETRIES = 3
+_MAX_BLOCKED_ROUNDS = 3  # 한 stage 에서 막혔다고 보고해 사람의 지시를 받는 최대 횟수(D58)
 
 AgentFn = Callable[..., AgentResult]
 RETRYABLE = ("agent-error", "agent-timeout")  # agent-not-found 처럼 다시 해도 소용없는 실패는 재시도하지 않는다
@@ -132,13 +133,15 @@ class AgentExecutor:
         max_cost: float | None = None,
         retries: int = 0,
         max_verify_failures: int = 3,
+        max_review_rounds: int = 4,
         gate_timeout: float | None = None,
         sleep: Callable[[float], None] = time.sleep,
     ):
         if max_cost is not None and max_cost <= 0:
             raise ValueError("max_cost 는 0 보다 커야 합니다.")
-        if retries < 0 or max_verify_failures < 1:
-            raise ValueError("retries 는 0 이상, max_verify_failures 는 1 이상이어야 합니다.")
+        if retries < 0 or max_verify_failures < 1 or max_review_rounds < 1:
+            raise ValueError("retries 는 0 이상, max_verify_failures·max_review_rounds 는 1 이상이어야 합니다.")
+        self.max_review_rounds = max_review_rounds
         self.max_cost, self.retries, self.max_verify_failures, self.sleep = max_cost, retries, max_verify_failures, sleep
         self.config = config
         self.verify_fn, self.release_fn = verify_fn, release_fn  # None 이면 호출 시점의 run_verify·make_release(테스트에서 바꿔 끼울 수 있게)
@@ -208,10 +211,51 @@ class AgentExecutor:
             required.append("next")
         schema = {"type": "object", "properties": props, "required": required}
 
-        result = self._call(ctx, "work", self._work_prompt(ctx, gates, always, conditional, ask_next),
-                            self._system(ctx), tools_for_role(role), schema)
+        tools = tools_for_role(role)
+        editable = "Edit" in tools or "Write" in tools
+        if editable:  # 막힘 보고(D58): 풀 수 없는 일을 review 반려 순환으로 돌리지 않고 사람에게 올린다
+            props["blocked"] = {"type": "string"}
+        prompt = self._work_prompt(ctx, gates, always, conditional, ask_next)
+        if editable:
+            prompt += ("\n\n# 막혔을 때\n요청을 끝낼 수 없어 **사람의 결정·도움이 필요하면**(없는 패키지, 접근할 수 없는 것, 서로 양립하지 않는 요구 등) "
+                       "스스로 우회하거나 가짜로 채우지 말고 blocked 에 사유를 한두 문장으로 적는다. **실제로 이 단계의 일을 끝낼 수 없을 때만** 쓴다: "
+                       "일을 끝냈고 우려나 확인하지 못한 점만 있다면 blocked 가 아니라 summary 에 적는다. 막히지 않았다면 빈 문자열이거나 생략한다.")
+        result = self._call(ctx, "work", prompt, self._system(ctx), tools, schema)
         data = result.structured or {}
+        cost, duration, turns, denials = result.cost_usd, result.duration_ms, result.turns, list(result.denials)
+        guidance: list[str] = []
+        blocked = str(data.get("blocked") or "").strip() if editable else ""
+        rounds = 0
+        while blocked:
+            rounds += 1
+            if rounds > _MAX_BLOCKED_ROUNDS:
+                raise ExecutionStop("blocked", f"stage '{ctx.name}' 이 사람의 지시를 {_MAX_BLOCKED_ROUNDS}번 받고도 막혀 있어 멈췄습니다. 마지막 사유: {blocked}")
+            answer = self.gate(ctx, "blocked", {
+                "prompt": f"stage '{ctx.name}' 의 에이전트가 막혔다고 보고했습니다. 사유:\n\n{blocked}\n\n해결 방법을 지시하거나(그대로 다시 시도하려면 'approved'), 중단하려면 'abort' 라고 답하세요.",
+                "outputs": "'approved'(그대로 다시 시도), 'abort'(중단), 또는 해결 방법을 적은 지시",
+            })
+            if answer.strip().lower().startswith("abort"):
+                raise ExecutionStop("blocked", f"stage '{ctx.name}' 이 막혀 사람이 중단했습니다. 사유: {blocked}")
+            text_answer = re.sub(r"^revise:\s*", "", answer.strip(), flags=re.I)
+            guidance.append(f"막혔던 사유: {blocked}\n사람의 답: {text_answer}")
+            retry = prompt + "\n\n# 사람의 지시(막혔던 문제에 대한 답)\n" + "\n\n".join(guidance) + "\n위 지시를 따라 이 단계를 다시 수행한다."
+            result = self._call(ctx, "work", retry, self._system(ctx), tools, schema)
+            data = result.structured or {}
+            cost, duration, turns, denials = cost + result.cost_usd, duration + result.duration_ms, turns + result.turns, denials + list(result.denials)
+            blocked = str(data.get("blocked") or "").strip()
         text = str(data.get("summary") or result.text).strip()
+        if ask_next and role == "review":  # 수정 요청(이미 지나온 stage 로 되돌아감)이 상한에 닿으면 멈춘다(D58)
+            picked = data.get("next")
+            seen: set[str] = set()
+            rejected = 0
+            for s in ctx.history:  # 각 리뷰가 그 시점까지 지나온 stage 로 되돌아갔으면 수정 요청 한 번
+                if s.stage == ctx.name and s.chosen in seen:
+                    rejected += 1
+                seen.add(s.stage)
+            if isinstance(picked, str) and picked in seen:
+                rejected += 1
+                if rejected >= self.max_review_rounds:
+                    raise ExecutionStop("review-limit", f"리뷰가 수정 요청을 {rejected}번 해서 멈췄습니다(상한 {self.max_review_rounds}). 같은 지적이 반복되면 요청이나 환경을 사람이 확인해야 합니다. 마지막 리뷰:\n{text}")
         decisions = [str(d).strip() for d in (data.get("decisions") or []) if str(d).strip()] if conditional else []
         # 에이전트가 요청을 혼자 해석했다고 보고하면 조건 게이트를 모두 연다: 사람이 그 해석을 보고 승인하거나 고치게 한다(N7, D56).
         opened = [*always, *[g for g in conditional if decisions or g in data.get("openGates", [])]]
@@ -220,7 +264,7 @@ class AgentExecutor:
             summary=text,
             next=data.get("next") if ask_next else None,
             open_gates=opened,
-            meta={"costUsd": result.cost_usd, "durationMs": result.duration_ms, "turns": result.turns, "denials": result.denials,
+            meta={"costUsd": cost, "durationMs": duration, "turns": turns, "denials": denials,
                   **({"decisions": decisions} if decisions else {}),
                   **({"replayed": True} if self._was_replay else {})},
         )

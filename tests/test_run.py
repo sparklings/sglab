@@ -234,6 +234,69 @@ class TestDecisionsOpenTheGate:
         assert trace.steps[1].gates == {}
 
 
+class TestStuckProtection:
+    """P1(F1 실측): 풀 수 없는 요청에서 review↔implement 가 비용 상한까지 도는 것을 막고, 막힘을 사람에게 올린다(D58)."""
+
+    REJECT = {"summary": "수정 요청: 코드가 바뀌지 않았다", "next": "implement"}
+
+    def test_review_rejections_stop_at_the_limit(self, tmp_path):
+        agent = FakeAgent({**FULL, "work:review": self.REJECT})
+        executor = make(tmp_path, agent, max_review_rounds=3)
+        trace = run(executor)
+        assert trace.status == "review-limit" and "3번" in trace.message
+        assert agent.keys().count("work:implement") == 3 and agent.keys().count("work:review") == 3
+
+    def test_default_limit_is_four_and_approval_never_counts(self, tmp_path):
+        assert make(tmp_path, FakeAgent(FULL)).max_review_rounds == 4
+        two_rejections = [self.REJECT, self.REJECT, {"summary": "통과", "next": "verify"}]
+        trace = run(make(tmp_path, FakeAgent({**FULL, "work:review": two_rejections})))
+        assert trace.status == "completed"
+
+    def test_limit_must_be_positive(self, tmp_path):
+        with pytest.raises(ValueError):
+            make(tmp_path, FakeAgent(FULL), max_review_rounds=0)
+
+    def test_blocked_report_asks_the_human_and_retries_with_the_instruction(self, tmp_path):
+        agent = FakeAgent({**FULL, "work:implement": [{"summary": "구현하지 못했다", "blocked": "패키지 foo 를 설치할 수 없다"}, {"summary": "대체 구현 완료"}]})
+        asked: list[str] = []
+        said: list[str] = []
+        trace = run(make(tmp_path, agent, ask=lambda p: asked.append(p) or "foo 대신 표준 라이브러리로 해줘", progress=said.append))
+        assert trace.status == "completed" and agent.keys().count("work:implement") == 2 and asked == ["응답> "]
+        retry = [c for c in agent.calls if c["key"] == "work:implement"][1]
+        assert "foo 대신 표준 라이브러리로 해줘" in retry["prompt"] and "패키지 foo 를 설치할 수 없다" in retry["prompt"]
+        assert any("패키지 foo 를 설치할 수 없다" in m for m in said)  # 사람이 막힌 이유를 본다
+        impl = next(s for s in trace.steps if s.stage == "implement")
+        assert impl.run["summary"] == "대체 구현 완료" and abs(impl.run["costUsd"] - 0.2) < 1e-9  # 두 호출의 비용을 합한다
+
+    def test_blocked_without_a_human_stops_cheaply_as_gate_pending(self, tmp_path):
+        agent = FakeAgent({**FULL, "work:implement": {"summary": "x", "blocked": "패키지 foo 를 설치할 수 없다"}})
+        executor = make(tmp_path, agent, ask=eof_ask)
+        trace = run(executor)
+        assert trace.status == "gate-pending" and agent.keys() == ["work:triage", "work:implement"]  # review 로 돌지 않는다
+        assert executor.pending_gate["gate"] == "blocked" and "패키지 foo" in executor.pending_gate["prompt"]
+
+    def test_abort_answer_stops_as_blocked(self, tmp_path):
+        agent = FakeAgent({**FULL, "work:implement": {"summary": "x", "blocked": "불가능"}})
+        trace = run(make(tmp_path, agent, ask=lambda p: "abort"))
+        assert trace.status == "blocked" and "불가능" in trace.message and agent.keys().count("work:implement") == 1
+
+    def test_blocked_is_offered_only_to_roles_that_edit(self, tmp_path):
+        agent = FakeAgent(FULL)
+        run(make(tmp_path, agent))
+        props = {c["key"]: c["schema"]["properties"] for c in agent.calls}
+        assert props["work:implement"]["blocked"]["type"] == "string"
+        assert "blocked" not in props["work:review"] and "blocked" not in props["work:triage"]
+
+    def test_repeated_blocks_are_bounded(self, tmp_path):
+        agent = FakeAgent({**FULL, "work:implement": {"summary": "x", "blocked": "계속 막힘"}})
+        trace = run(make(tmp_path, agent, ask=lambda p: "다시 해봐"))
+        assert trace.status == "blocked" and agent.keys().count("work:implement") == 4  # 처음 + 사람 지시 3번
+
+
+def eof_ask(prompt):
+    raise EOFError
+
+
 class TestPresetGateAnswers:
     """--gate-answer: 미리 지정한 응답을 사람에게 묻기 전에 쓴다."""
 

@@ -49,6 +49,17 @@ class TestReplay:
         gate = json.loads((tmp_path / "log" / "03-spec-gate.json").read_text(encoding="utf-8"))
         assert gate["answer"] == "approved" and gate["gate"] == "schema_signoff" and gate["source"] == "human"
 
+    def test_blocked_gate_resumes_with_the_human_instruction(self, tmp_path):
+        # 막힘 게이트에서 멈춘 실행을 지시와 함께 이어하면 끝난 triage 는 재사용하고 implement 만 지시를 받아 다시 한다(D58).
+        blocked = {**FULL, "work:implement": {"summary": "x", "blocked": "foo 설치 불가"}}
+        first = run(make(tmp_path, FakeAgent(blocked), ask=eof))
+        assert first.status == "gate-pending"
+        agent = FakeAgent({**FULL, "work:implement": {"summary": "대체 구현"}})
+        executor = make(tmp_path, agent, replay=load_replay(tmp_path / "log"), ask=lambda p: "표준 라이브러리로")
+        trace = run(executor)
+        assert trace.status == "completed" and agent.keys()[0] == "work:implement"
+        assert "표준 라이브러리로" in agent.calls[0]["prompt"]
+
     def test_failed_call_is_retried_not_replayed(self, tmp_path):
         first = run(make(tmp_path, FakeAgent({**FULL, "work:implement": AgentError("agent-error", "실패")})))
         assert first.status == "agent-error"

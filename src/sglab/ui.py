@@ -25,7 +25,7 @@ th,td{padding:7px 10px;border-bottom:1px solid var(--line);text-align:left;verti
 tr:last-child td{border-bottom:0}.mut{color:var(--mut)}.num{text-align:right;white-space:nowrap}.path{font-size:12px;color:var(--mut)}
 .badge{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;border:1px solid var(--line)}
 .completed{color:var(--ok);border-color:var(--ok)}.running{color:var(--acc);border-color:var(--acc)}.gate-pending{color:var(--warn);border-color:var(--warn)}
-.failed,.cancelled,.interrupted,.incomplete,.cost-limit,.verify-failed,.agent-error,.agent-timeout,.step-limit,.invalid-choice,.resume-mismatch,.agent-not-found{color:var(--bad);border-color:var(--bad)}
+.failed,.cancelled,.interrupted,.incomplete,.cost-limit,.verify-failed,.review-limit,.blocked,.agent-error,.agent-timeout,.step-limit,.invalid-choice,.resume-mismatch,.agent-not-found{color:var(--bad);border-color:var(--bad)}
 .bar{height:6px;background:var(--acc);border-radius:3px;min-width:1px}.panel{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:14px;margin-bottom:12px}
 textarea,input[type=text]{width:100%;padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg);font:inherit}
 button{padding:7px 14px;border:0;border-radius:6px;background:var(--acc);color:#fff;font:inherit;cursor:pointer}button.sec{background:transparent;color:var(--acc);border:1px solid var(--acc)}
@@ -274,6 +274,7 @@ def _gate_form(token: str, run_id: str, gate: dict, plan: dict | None = None) ->
     """승인 버튼, 수정 요청(피드백) 폼, 계획 문서를 직접 고치는 폼(D48)."""
     tok = f'<input type="hidden" name="token" value="{esc(token)}">'
     action = f'/ui/runs/{esc(run_id)}/gate'
+    blocked = gate.get("gate") == "blocked"  # 에이전트가 막혔다고 보고한 게이트(D58): 승인=그대로 다시, 글=지시, abort=중단
     revise = "revise" in str(gate.get("outputs", ""))
     prefix = '<input type="hidden" name="prefix" value="revise: ">' if revise else ""
     html_ = (
@@ -282,10 +283,12 @@ def _gate_form(token: str, run_id: str, gate: dict, plan: dict | None = None) ->
         + (f', 대기 시작 {esc(gate["waitingSince"])}' if gate.get("waitingSince") else "") + ')</span>'
         f'{_decisions_block(gate)}<div class="md">{render_md(gate.get("prompt"))}</div><p class="mut">기대하는 응답: {esc(gate.get("outputs"))}</p>'
         f'<form method="post" action="{action}" style="display:inline">{tok}<input type="hidden" name="answer" value="approved">'
-        '<button type="submit" data-key="approve" title="단축키 a">✓ 승인</button></form>'
+        f'<button type="submit" data-key="approve" title="단축키 a">{"↻ 그대로 다시 시도" if blocked else "✓ 승인"}</button></form>'
         f'<form method="post" action="{action}" class="feedback">{tok}{prefix}'
-        f'<textarea name="answer" data-key="feedback" rows="3" maxlength="2000" required placeholder="{"고칠 점을 적어 보내면 이 단계를 다시 합니다" if revise else "거부 사유를 적으세요"}"></textarea>'
-        f'<button type="submit" class="sec">{"수정 요청 보내기" if revise else "거부하기"}</button></form>'
+        f'<textarea name="answer" data-key="feedback" rows="3" maxlength="2000" required placeholder="{"막힌 문제를 푸는 방법을 적어 보내면 이 단계를 다시 합니다" if blocked else "고칠 점을 적어 보내면 이 단계를 다시 합니다" if revise else "거부 사유를 적으세요"}"></textarea>'
+        f'<button type="submit" class="sec">{"지시 보내고 다시 시도" if blocked else "수정 요청 보내기" if revise else "거부하기"}</button></form>'
+        + (f'<form method="post" action="{action}" style="display:inline">{tok}<input type="hidden" name="answer" value="abort">'
+           '<button type="submit" class="sec">중단하기</button></form>' if blocked else "")
     )
     if plan:
         html_ += (

@@ -126,6 +126,7 @@ uv run sglab run <팩토리 루트> (--request "<요청>" | --request-file <파�
 | `--max-cost` | 누적 비용 상한(달러, 기본 없음). 다음 호출 전에 상한에 닿으면 `cost-limit` 로 멈춘다. 이어하기에서 올릴 수 있다([D41](decisions.md#d41-운영-안전-비용-상한-재시도-verify-실패-상한-게이트-응답-시간)) |
 | `--retries` | `agent-error`·`agent-timeout` 을 다시 시도하는 횟수(기본 0, 재시도도 비용이 든다) |
 | `--max-verify-failures` | verify 가 이만큼 실패하면 `verify-failed` 로 멈춘다(기본 3) |
+| `--max-review-rounds` | 리뷰가 수정 요청을 이만큼 하면 `review-limit` 로 멈춘다(기본 4, [D58](decisions.md#d58-막힘-처리-리뷰-순환-상한과-막힘-게이트)). 에이전트가 막혔다고 보고하면 `blocked` 게이트로 사람에게 묻는다: `--gate-answer "blocked=<지시>"`(지시), `blocked=approved`(그대로 재시도), `blocked=abort`(중단) |
 | `--gate-timeout` | 터미널 게이트 응답을 기다리는 시간(초, 기본 무제한). 지나면 `gate-pending` 으로 멈춘다 |
 | `--log-dir` | 실행 기록 폴더(기본 `.sglab-run`, git 제외). 실행마다 `YYYYMMDD-HHMMSS/` 를 만든다 |
 | `--gate-answer` | 게이트 응답을 미리 지정(`schema_signoff=approved`). 반복 가능, 같은 게이트는 방문 순서대로 소비, 없거나 소진되면 사람에게 묻는다. 비대화형 실행에 쓴다. JSON 결과의 `gateAnswers` 에 남는다 |

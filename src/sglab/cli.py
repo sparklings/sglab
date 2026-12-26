@@ -128,6 +128,7 @@ def _confirm_run(args: argparse.Namespace, config: AgentConfig, resume_dir: Path
     cost = f"비용 상한 ${limits['max_cost']:g}" if limits.get("max_cost") else "비용 상한 없음"
     extra = f", 재시도 {limits['retries']}회" if limits.get("retries") else ""
     extra += f", verify 실패 {limits['max_verify_failures']}회까지" if limits.get("max_verify_failures") is not None else ""
+    extra += f", 리뷰 수정 요청 {limits['max_review_rounds']}번까지" if limits.get("max_review_rounds") is not None else ""
     extra += f", 게이트 응답 {limits['gate_timeout']:g}초" if limits.get("gate_timeout") else ""
     resume = f"  이어하기:    {resume_dir.resolve()}  (기록된 결과는 다시 실행하지 않는다)\n" if resume_dir else ""
     print(
@@ -214,10 +215,11 @@ def _cmd_run(args: argparse.Namespace) -> int:
         max_cost = args.max_cost if args.max_cost is not None else meta.get("maxCost")
         retries = args.retries if args.retries is not None else meta.get("retries", 0)
         max_vf = args.max_verify_failures if args.max_verify_failures is not None else meta.get("maxVerifyFailures", 3)
+        max_rr = args.max_review_rounds if args.max_review_rounds is not None else meta.get("maxReviewRounds", 4)
         gate_timeout = args.gate_timeout if args.gate_timeout is not None else meta.get("gateTimeout")
-        if (max_cost is not None and max_cost <= 0) or retries < 0 or max_vf < 1 or (gate_timeout is not None and gate_timeout <= 0):
-            raise ScenarioError("--max-cost·--gate-timeout 은 0 보다 크고, --retries 는 0 이상, --max-verify-failures 는 1 이상이어야 합니다.")
-        limits = {"max_cost": max_cost, "retries": retries, "max_verify_failures": max_vf, "gate_timeout": gate_timeout}
+        if (max_cost is not None and max_cost <= 0) or retries < 0 or max_vf < 1 or max_rr < 1 or (gate_timeout is not None and gate_timeout <= 0):
+            raise ScenarioError("--max-cost·--gate-timeout 은 0 보다 크고, --retries 는 0 이상, --max-verify-failures·--max-review-rounds 는 1 이상이어야 합니다.")
+        limits = {"max_cost": max_cost, "retries": retries, "max_verify_failures": max_vf, "max_review_rounds": max_rr, "gate_timeout": gate_timeout}
         gate_answers = _parse_gate_answers(args.gate_answer)
         workdir = check_workdir(workdir_arg, args.root)
         load_blueprint(args.root)  # 검증 오류가 있는 팩토리는 확인을 묻기 전에 거부한다
@@ -253,12 +255,12 @@ def _cmd_run(args: argparse.Namespace) -> int:
                 "root": str(args.root.resolve()), "request": request.strip(), "workdir": str(workdir),
                 "permissionMode": permission_mode, "model": model, "stageTimeout": stage_timeout,
                 "startedAt": datetime.now().isoformat(timespec="seconds"), "factoryHash": fingerprint, "baseCommit": base_commit,
-                "maxCost": max_cost, "retries": retries, "maxVerifyFailures": max_vf, "gateTimeout": gate_timeout,
+                "maxCost": max_cost, "retries": retries, "maxVerifyFailures": max_vf, "maxReviewRounds": max_rr, "gateTimeout": gate_timeout,
                 "profile": profile.name, "profileSnapshot": profile.to_dict(),  # 키 값은 없다(환경 변수 이름만)
             }, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
         executor = AgentExecutor.from_factory(
             args.root, config=config, request=request, log_dir=log_dir, gate_answers=gate_answers, replay=replay,
-            max_cost=max_cost, retries=retries, max_verify_failures=max_vf, gate_timeout=gate_timeout,
+            max_cost=max_cost, retries=retries, max_verify_failures=max_vf, max_review_rounds=max_rr, gate_timeout=gate_timeout,
         )
         trace = simulate(args.root, Scenario(max_steps=args.max_steps), executor)
     except (ScenarioError, FileNotFoundError, OSError) as err:
@@ -394,12 +396,13 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         except (ScenarioError, FileNotFoundError, OSError) as err:
             print(f"실행 제어를 켤 수 없습니다: {err}", file=sys.stderr)
             return 2
-        if (args.max_cost is not None and args.max_cost <= 0) or args.retries < 0 or (args.max_verify_failures is not None and args.max_verify_failures < 1):
-            print("실행 제어를 켤 수 없습니다: --max-cost 는 0 보다 크고 --retries 는 0 이상, --max-verify-failures 는 1 이상이어야 합니다.", file=sys.stderr)
+        if (args.max_cost is not None and args.max_cost <= 0) or args.retries < 0 or (args.max_verify_failures is not None and args.max_verify_failures < 1) \
+                or (args.max_review_rounds is not None and args.max_review_rounds < 1):
+            print("실행 제어를 켤 수 없습니다: --max-cost 는 0 보다 크고 --retries 는 0 이상, --max-verify-failures·--max-review-rounds 는 1 이상이어야 합니다.", file=sys.stderr)
             return 2
         jobs = JobManager(ControlConfig(factory=args.factory.resolve(), workdir=workdir, log_dir=args.log_dir.resolve(), model=args.model,
                                         stage_timeout=args.stage_timeout, max_steps=args.max_steps, max_cost=args.max_cost, retries=args.retries,
-                                        max_verify_failures=args.max_verify_failures))
+                                        max_verify_failures=args.max_verify_failures, max_review_rounds=args.max_review_rounds))
     if not 1 <= args.preview_port <= 65535 or args.preview_port == args.port:
         print("--preview-port 는 1~65535 이고 --port 와 달라야 합니다.", file=sys.stderr)
         return 2
@@ -467,6 +470,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="중단된 실행을 이어한다. 기록된 결과는 다시 실행하지 않는다(요청·작업 폴더·모델은 처음 값, --max-steps 는 새로 지정)")
     r.add_argument("--max-cost", type=float, metavar="USD", help="누적 비용 상한(달러, 기본 없음). 닿으면 다음 호출 전에 멈춘다(cost-limit). 이어하기에서 올릴 수 있다")
     r.add_argument("--retries", type=int, metavar="N", help="일시적인 호출 실패(agent-error, agent-timeout)를 다시 시도하는 횟수(기본 0)")
+    r.add_argument("--max-review-rounds", type=int, metavar="N", help="리뷰가 수정 요청을 N 번 하면 멈춘다(review-limit, 기본 4). 풀 수 없는 요청이 비용 상한까지 도는 것을 막는다")
     r.add_argument("--max-verify-failures", type=int, metavar="N", help="verify 가 N 번 실패하면 멈춘다(verify-failed, 기본 3)")
     r.add_argument("--gate-timeout", type=float, metavar="초", help="터미널 게이트 응답을 기다리는 시간(기본 무제한). 지나면 gate-pending 으로 멈춘다")
     r.add_argument("--run-id", metavar="이름", help="기록 폴더 이름을 정한다(영문·숫자·._-, 이미 기록이 있으면 거부). 웹 UI 가 실행을 시작할 때 쓴다")
@@ -504,6 +508,7 @@ def build_parser() -> argparse.ArgumentParser:
     sv.add_argument("--max-steps", type=int, default=DEFAULT_MAX_STEPS, help=f"--control 때 전체 방문 상한(기본 {DEFAULT_MAX_STEPS})")
     sv.add_argument("--max-cost", type=float, metavar="USD", help="--control 때 실행마다 거는 누적 비용 상한(달러, 기본 없음)")
     sv.add_argument("--retries", type=int, default=0, metavar="N", help="--control 때 일시적 호출 실패를 다시 시도하는 횟수(기본 0)")
+    sv.add_argument("--max-review-rounds", type=int, metavar="N", help="--control 때 리뷰 수정 요청 상한(기본 run 의 기본값 4)")
     sv.add_argument("--max-verify-failures", type=int, metavar="N", help="--control 때 verify 실패 상한(기본 run 의 기본값 3)")
     sv.set_defaults(func=_cmd_serve)
     return parser

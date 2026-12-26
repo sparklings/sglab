@@ -306,3 +306,17 @@ class TestDecisionsShown:
         seed(tmp_path)
         _, _, html = web.request("GET", "/runs/20261225-100000")
         assert "사람이 확인할 해석" not in html
+
+
+class TestBlockedGateForm:
+    """P1/D58: 에이전트가 막혔다고 보고한 게이트는 '그대로 다시 시도·지시·중단' 으로 보인다."""
+
+    def test_blocked_gate_has_retry_instruction_and_abort_buttons(self, web, tmp_path):
+        from test_jobs import write_run as wr
+        d = wr(tmp_path, "20261226-100000")
+        data = json.loads((d / "run.json").read_text(encoding="utf-8"))
+        data["pendingGate"] = {"gate": "blocked", "stage": "implement", "prompt": "막힘 사유: foo 설치 불가", "outputs": "'approved'(그대로 다시 시도), 'abort'(중단), 또는 지시"}
+        (d / "run.json").write_text(json.dumps(data), encoding="utf-8")
+        _, _, html = web.request("GET", "/runs/20261226-100000")
+        assert "↻ 그대로 다시 시도" in html and "지시 보내고 다시 시도" in html and "중단하기" in html and 'value="abort"' in html
+        assert "foo 설치 불가" in html and "✓ 승인" not in html

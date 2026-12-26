@@ -103,6 +103,10 @@ def compute_flow(d: Path, *, running: bool, now: float | None = None) -> dict:
     elif status in ("cancelled", "interrupted", "incomplete"):
         why = {"cancelled": "사용자가 중단했습니다", "interrupted": "서버가 끊겨 중단됐습니다"}.get(status, "끝까지 가지 못했습니다")
         action = {"kind": "stopped", "text": f"{why}. {_FAILED_HINT}"}
+    elif status == "review-limit":
+        action = {"kind": "failed", "text": "리뷰가 같은 수정 요청을 반복해 멈췄습니다. 요청이나 환경에 사람이 풀어야 할 문제가 있는지 보고, 풀었으면 이어하기로 다시 시도하세요."}
+    elif status == "blocked":
+        action = {"kind": "failed", "text": "에이전트가 막혀 사람이 중단했습니다. 문제를 풀었다면 이어하기로 다시 시도할 수 있습니다."}
     else:
         action = {"kind": "failed", "text": f"{status} 상태로 멈췄습니다. {_FAILED_HINT}"}
 
