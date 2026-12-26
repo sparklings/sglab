@@ -41,13 +41,13 @@ def cfg(tmp_path, **kw) -> ControlConfig:
     return ControlConfig(factory=FACTORY, workdir=tmp_path / "ws", log_dir=tmp_path / "runs", **kw)
 
 
-def write_run(tmp_path, run_id, status="gate-pending", pending=True):
+def write_run(tmp_path, run_id, status="gate-pending", pending=True, decisions=None):
     d = tmp_path / "runs" / run_id
     d.mkdir(parents=True)
     (d / "meta.json").write_text(json.dumps({"root": str(FACTORY), "request": "r"}), encoding="utf-8")
     data = {"status": status, "steps": [], "run": {"totalCostUsd": 0, "agentCalls": 0}}
     if pending:
-        data["pendingGate"] = {"gate": "schema_signoff", "stage": "spec", "prompt": "p", "outputs": "o"}
+        data["pendingGate"] = {"gate": "schema_signoff", "stage": "spec", "prompt": "p", "outputs": "o", **({"decisions": decisions} if decisions else {})}
     (d / "run.json").write_text(json.dumps(data), encoding="utf-8")
     return d
 

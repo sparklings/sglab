@@ -191,6 +191,49 @@ class TestGates:
         assert "decide:spec" in agent.keys()
 
 
+class TestDecisionsOpenTheGate:
+    """N7: 에이전트가 요청의 충돌·모호함을 혼자 해석했다고 보고하면(`decisions`) 조건 게이트가 열리고 사람에게 그 해석이 보인다."""
+
+    DECIDED = {**TestGates.SPEC_FLOW, "work:spec": {
+        "summary": "스펙", "openGates": [], "decisions": ["'항상 JSON' 과 '텍스트 유지' 가 충돌해 --format 옵션으로 풀었다"]}}
+
+    def test_schema_offers_decisions_only_for_stages_with_conditional_gates(self, tmp_path):
+        agent = FakeAgent(self.DECIDED)
+        run(make(tmp_path, agent, ask=lambda p: "approved"))
+        spec = next(c for c in agent.calls if c["key"] == "work:spec")
+        assert spec["schema"]["properties"]["decisions"]["type"] == "array"
+        assert "decisions" in spec["prompt"] or "해석" in spec["prompt"]
+        implement = next(c for c in agent.calls if c["key"] == "work:implement")
+        assert "decisions" not in implement["schema"]["properties"]
+
+    def test_decisions_open_the_gate_even_if_the_agent_did_not_and_are_shown(self, tmp_path):
+        said: list[str] = []
+        asked: list[str] = []
+        trace = run(make(tmp_path, FakeAgent(self.DECIDED), ask=lambda p: asked.append(p) or "approved", progress=said.append))
+        assert trace.status == "completed" and asked == ["응답> "]
+        assert trace.steps[1].gates == {"schema_signoff": "approved"}
+        shown = "\n".join(said)
+        assert "사람이 확인할 해석" in shown and "--format 옵션으로 풀었다" in shown
+        assert trace.steps[1].run["decisions"] == ["'항상 JSON' 과 '텍스트 유지' 가 충돌해 --format 옵션으로 풀었다"]
+
+    def test_pending_gate_carries_the_decisions(self, tmp_path):
+        executor = make(tmp_path, FakeAgent(self.DECIDED), ask=lambda p: (_ for _ in ()).throw(EOFError()))
+        trace = run(executor)
+        assert trace.status == "gate-pending"
+        assert executor.pending_gate["decisions"] == ["'항상 JSON' 과 '텍스트 유지' 가 충돌해 --format 옵션으로 풀었다"]
+
+    def test_preset_approval_warns_that_decisions_were_not_reviewed(self, tmp_path):
+        said: list[str] = []
+        run(make(tmp_path, FakeAgent(self.DECIDED), ask=lambda p: pytest.fail("묻지 않아야 한다"),
+                 gate_answers={"schema_signoff": ["approved"]}, progress=said.append))
+        assert any("미리 지정한 응답" in m for m in said) and any("해석" in m and "검토 없이" in m for m in said)
+
+    def test_no_decisions_keeps_the_old_behaviour(self, tmp_path):
+        script = {**TestGates.SPEC_FLOW, "work:spec": {"summary": "변경 없음", "openGates": [], "decisions": []}}
+        trace = run(make(tmp_path, FakeAgent(script), ask=lambda p: pytest.fail("묻지 않아야 한다")))
+        assert trace.steps[1].gates == {}
+
+
 class TestPresetGateAnswers:
     """--gate-answer: 미리 지정한 응답을 사람에게 묻기 전에 쓴다."""
 

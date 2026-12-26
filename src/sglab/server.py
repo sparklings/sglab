@@ -82,6 +82,8 @@ def _gates(log_dir: Path, jobs: JobManager | None = None) -> list[dict]:
             item = {"runId": r.id, "gate": gate, "stage": stage, "waitingSince": since, "resume": f"sglab run <팩토리> --resume {r.id} --gate-answer {gate}=<응답>"}
             if pending:
                 item |= {"prompt": pending.get("prompt", ""), "outputs": pending.get("outputs", "")}
+                if pending.get("decisions"):
+                    item["decisions"] = pending["decisions"]
             out.append(item)
     return out
 

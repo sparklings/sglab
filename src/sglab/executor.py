@@ -158,6 +158,7 @@ class AgentExecutor:
         self._events = list(replay.events) if replay else []  # 아직 재생하지 않은 이전 기록
         self._seq = replay.last_seq if replay else 0  # 기록 파일 번호(호출·게이트 응답마다 1씩)
         self.replayed = 0
+        self._decisions: list[str] = []  # 방금 끝난 작업 호출이 보고한 해석(N7). gate() 가 사람에게 보여 준다
         self.pending_gate: dict | None = None  # gate-pending 으로 멈췄을 때 기다리는 게이트(웹 UI 가 응답 폼을 만든다)
         self.replayed_cost = 0.0
         self._was_replay = False
@@ -200,6 +201,8 @@ class AgentExecutor:
         if conditional:
             props["openGates"] = {"type": "array", "items": {"type": "string", "enum": conditional}}
             required.append("openGates")
+            props["decisions"] = {"type": "array", "items": {"type": "string"}}  # 요청의 충돌·모호함을 혼자 해석한 내용(N7)
+            required.append("decisions")
         if ask_next:
             props["next"] = {"type": "string", "enum": candidates}
             required.append("next")
@@ -209,12 +212,16 @@ class AgentExecutor:
                             self._system(ctx), tools_for_role(role), schema)
         data = result.structured or {}
         text = str(data.get("summary") or result.text).strip()
-        opened = [*always, *[g for g in data.get("openGates", []) if g in conditional]]
+        decisions = [str(d).strip() for d in (data.get("decisions") or []) if str(d).strip()] if conditional else []
+        # 에이전트가 요청을 혼자 해석했다고 보고하면 조건 게이트를 모두 연다: 사람이 그 해석을 보고 승인하거나 고치게 한다(N7, D56).
+        opened = [*always, *[g for g in conditional if decisions or g in data.get("openGates", [])]]
+        self._decisions = decisions
         return StageOutcome(
             summary=text,
             next=data.get("next") if ask_next else None,
             open_gates=opened,
             meta={"costUsd": result.cost_usd, "durationMs": result.duration_ms, "turns": result.turns, "denials": result.denials,
+                  **({"decisions": decisions} if decisions else {}),
                   **({"replayed": True} if self._was_replay else {})},
         )
 
@@ -265,7 +272,10 @@ class AgentExecutor:
         return {k: v for k, v in self._preset.items() if v}
 
     def gate(self, ctx: StageContext, name: str, gate: dict) -> str:
+        decisions = list(self._decisions) if ctx.stage.get("gates") else []
         self.say(f"\n[게이트 {name}] stage '{ctx.name}': {gate.get('prompt', '')}\n  기대하는 응답: {gate.get('outputs', '')}")
+        if decisions:
+            self.say("  ⚠ 사람이 확인할 해석(요청의 충돌·모호함을 에이전트가 정한 것):\n" + "\n".join(f"   - {d}" for d in decisions))
         event = self._next_event("gate", ctx, name)
         if event is not None:
             self.say(f"  (이전 실행의 응답) {event['answer']}")
@@ -273,6 +283,8 @@ class AgentExecutor:
         if self._preset.get(name):
             answer = self._preset[name].pop(0)
             self.say(f"  (미리 지정한 응답) {answer}")
+            if decisions:
+                self.say(f"  ⚠ 에이전트의 해석 {len(decisions)}건이 검토 없이 승인됐다(SPEC 의 '해석(결정)' 을 확인하세요)")
             self._log(ctx, "gate", {"gate": name, "answer": answer, "source": "preset"})
             return answer
         for _ in range(_GATE_RETRIES):
@@ -283,7 +295,8 @@ class AgentExecutor:
             if answer.strip():
                 self._log(ctx, "gate", {"gate": name, "answer": answer.strip(), "source": "human"})
                 return answer.strip()
-        self.pending_gate = {"gate": name, "stage": ctx.name, "prompt": str(gate.get("prompt", "")), "outputs": str(gate.get("outputs", ""))}
+        self.pending_gate = {"gate": name, "stage": ctx.name, "prompt": str(gate.get("prompt", "")), "outputs": str(gate.get("outputs", "")),
+                             **({"decisions": decisions} if decisions else {})}
         raise ExecutionStop("gate-pending", f"게이트 '{name}'(stage '{ctx.name}')에 응답이 없어 멈췄습니다.")
 
     def decide(self, ctx: StageContext) -> str:
@@ -367,6 +380,10 @@ class AgentExecutor:
             lines = [f"- {g}: 항상 열린다(사람이 응답한다)." for g in always]
             lines += [f"- {g}: 열리는 조건: {as_dict(gates[g]).get('when')}. 해당하면 openGates 에 넣는다." for g in conditional]
             parts.append("# 게이트(사람 승인)\n" + "\n".join(lines))
+            if conditional:
+                parts.append("# 요청 해석 보고\n요청에 서로 충돌하거나 모호한 부분이 있어 네가 해석을 정해야 했다면 decisions 에 **한 줄씩** 적는다"
+                             "(무엇이 충돌·모호했고 어떻게 풀었는지). 없으면 빈 배열이다. decisions 가 비어 있지 않으면 사람 확인 게이트가 열려 "
+                             "사람이 그 해석을 보고 승인하거나 고친다. 사람 몰래 해석을 정하지 않는다.")
         if ask_next:
             edges = "\n".join(f"- {e['stage']}: {e['when']}" for e in ctx.edges)
             parts.append(f"# 다음 단계 후보\n{edges}\n작업 결과에 맞는 후보 하나를 next 에 고른다.")

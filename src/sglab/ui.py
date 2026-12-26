@@ -73,6 +73,7 @@ FOCUS_STYLE = """
 .keyhelp{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;z-index:10}
 .keyhelp>div{background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:10px;padding:18px 22px;max-width:460px;width:90%}
 .keyhelp h2{margin:0 0 10px}.keyhelp dl{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;margin:0}.keyhelp dd{margin:0}
+.decisions{border:1px solid var(--warn);background:color-mix(in srgb,var(--warn) 12%,var(--card));border-radius:8px;padding:8px 12px;margin:8px 0}.decisions ul{margin:6px 0 0;padding-left:20px}
 .stepcard.kfocus,.gate.kfocus{box-shadow:0 0 0 2px var(--acc)}
 """
 
@@ -259,6 +260,16 @@ def _new_request_form(token: str, workdir: str) -> str:
     )
 
 
+def _decisions_block(gate: dict) -> str:
+    """에이전트가 요청의 충돌·모호함을 혼자 해석한 내용(N7). 사람이 승인 전에 반드시 보게 강조한다."""
+    items = gate.get("decisions") or []
+    if not items:
+        return ""
+    lis = "".join(f"<li>{esc(d)}</li>" for d in items)
+    return (f'<div class="decisions"><b>⚠ 사람이 확인할 해석</b> <span class="mut">(요청이 충돌하거나 모호해 에이전트가 정했습니다. '
+            f'의도와 다르면 수정 요청으로 알려 주세요)</span><ul>{lis}</ul></div>')
+
+
 def _gate_form(token: str, run_id: str, gate: dict, plan: dict | None = None) -> str:
     """승인 버튼, 수정 요청(피드백) 폼, 계획 문서를 직접 고치는 폼(D48)."""
     tok = f'<input type="hidden" name="token" value="{esc(token)}">'
@@ -269,7 +280,7 @@ def _gate_form(token: str, run_id: str, gate: dict, plan: dict | None = None) ->
         '<div class="panel gate">'
         f'<b>{esc(gate.get("gate"))}</b> <span class="mut">(stage {esc(gate.get("stage"))}, 실행 <a href="/runs/{esc(run_id)}">{esc(run_id)}</a>'
         + (f', 대기 시작 {esc(gate["waitingSince"])}' if gate.get("waitingSince") else "") + ')</span>'
-        f'<div class="md">{render_md(gate.get("prompt"))}</div><p class="mut">기대하는 응답: {esc(gate.get("outputs"))}</p>'
+        f'{_decisions_block(gate)}<div class="md">{render_md(gate.get("prompt"))}</div><p class="mut">기대하는 응답: {esc(gate.get("outputs"))}</p>'
         f'<form method="post" action="{action}" style="display:inline">{tok}<input type="hidden" name="answer" value="approved">'
         '<button type="submit" data-key="approve" title="단축키 a">✓ 승인</button></form>'
         f'<form method="post" action="{action}" class="feedback">{tok}{prefix}'
@@ -609,7 +620,7 @@ def run_page(detail: dict, *, control: bool, token: str, msg: str | None = None)
         if review:
             parts.append(f'<h2>검토할 내용 <span class="mut">({esc(gate.get("stage"))} 결과)</span></h2><div class="panel md">{render_md(review["run"]["summary"])}</div>')
         parts.append('<h2 id="gate">응답을 기다리는 게이트</h2>' + (_gate_form(token, r["id"], gate, detail.get("plan")) if control
-                                                      else f'<div class="panel">{esc(gate.get("gate"))}: {esc(gate.get("prompt"))}<p class="mut">읽기 전용 모드입니다.</p></div>'))
+                                                      else f'<div class="panel">{_decisions_block(gate)}{esc(gate.get("gate"))}: {esc(gate.get("prompt"))}<p class="mut">읽기 전용 모드입니다.</p></div>'))
     elif control and not running and status not in ("completed", "gate-pending"):
         parts.append(f'<form method="post" action="/ui/runs/{esc(r["id"])}/resume"><input type="hidden" name="token" value="{esc(token)}">'
                      '<button type="submit" class="sec">이어하기(기록된 결과는 다시 실행하지 않는다)</button></form>')

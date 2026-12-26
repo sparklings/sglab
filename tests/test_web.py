@@ -285,3 +285,24 @@ class TestKeyboard:
     def test_focus_visible_style_and_help_hint(self, web):
         _, _, home = web.request("GET", "/")
         assert ":focus-visible" in home and "?" in home and "단축키" in home
+
+
+class TestDecisionsShown:
+    """N7: 에이전트가 혼자 정한 해석은 게이트 화면과 API 에 강조해서 보인다."""
+
+    def test_gate_panel_and_api_list_the_decisions(self, web, tmp_path):
+        from test_jobs import write_run as wr
+        wr(tmp_path, "20261226-090000", decisions=["'항상 JSON' 과 '텍스트 유지' 가 충돌해 <b>--format</b> 으로 풀었다"])
+        _, _, html = web.request("GET", "/runs/20261226-090000")
+        assert "사람이 확인할 해석" in html and "&lt;b&gt;--format&lt;/b&gt;" in html and "<b>--format</b>" not in html
+        _, _, home = web.request("GET", "/")
+        assert "사람이 확인할 해석" in home
+        import json
+        _, _, body = web.request("GET", "/api/gates")
+        item = next(g for g in json.loads(body) if g["runId"] == "20261226-090000")
+        assert item["decisions"] == ["'항상 JSON' 과 '텍스트 유지' 가 충돌해 <b>--format</b> 으로 풀었다"]
+
+    def test_no_decisions_no_warning_block(self, web, tmp_path):
+        seed(tmp_path)
+        _, _, html = web.request("GET", "/runs/20261225-100000")
+        assert "사람이 확인할 해석" not in html

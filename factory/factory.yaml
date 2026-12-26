@@ -39,7 +39,7 @@ blueprint:
         file: stages/spec.md
       gates:
         schema_signoff:
-          when: SQLite 스키마나 공개 API 계약이 바뀌는 경우.
+          when: SQLite 스키마나 공개 API 계약이 바뀌는 경우. (요청의 충돌·모호함을 해석해 decisions 에 적었다면 이 조건과 상관없이 열린다.)
           prompt: 스펙을 검토하고 스키마/API 변경을 승인할지 결정하세요.
           outputs: "'approved'(진행) 또는 'revise'(피드백 포함)"
       to:
