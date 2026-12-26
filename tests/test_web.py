@@ -246,6 +246,13 @@ class TestEncoding:
         code, _, body = web.request("POST", "/api/runs", "{\"request\": \"메모\"}".encode("cp949"), {"X-Sglab-Token": TOKEN}, ctype="application/json")
         assert code == 400 and "UTF-8" in body and web.launcher.calls == []
 
+    def test_percent_encoded_non_utf8_form_is_rejected(self, web):
+        # curl 등이 셸 코드페이지(cp949)로 퍼센트 인코딩해 보내면 기존에는 U+FFFD 로 바뀌어 에이전트 요청이 깨졌다.
+        from urllib.parse import quote
+        body = ("token=" + TOKEN + "&request=" + quote("블로그 만들어줘", encoding="cp949")).encode("ascii")
+        code, _, text = web.request("POST", "/ui/run", body, {}, ctype="application/x-www-form-urlencoded")
+        assert code == 400 and "UTF-8" in text and web.launcher.calls == []
+
 
 class TestGateAge:
     def test_pending_gate_shows_since_when(self, web, tmp_path):

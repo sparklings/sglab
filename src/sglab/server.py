@@ -348,7 +348,10 @@ def make_server(log_dir: Path, host: str = "127.0.0.1", port: int = 3944, *, job
                 if not isinstance(data, dict):
                     return self._json(400, {"error": "JSON 객체가 필요합니다"})
             else:
-                data = {k: v[0] for k, v in parse_qs(raw, keep_blank_values=True).items()}
+                try:
+                    data = {k: v[0] for k, v in parse_qs(raw, keep_blank_values=True, errors="strict").items()}
+                except UnicodeDecodeError:  # 퍼센트 인코딩된 값이 UTF-8 이 아니면(예: cp949) 글자를 바꾸지 않고 거절한다
+                    return self._json(400, {"error": "본문은 UTF-8 이어야 합니다"})
             given = self.headers.get("X-Sglab-Token") or str(data.get("token") or "")
             if not hmac.compare_digest(given.encode("utf-8"), secret.encode("utf-8")):
                 return self._json(403, {"error": "토큰이 없거나 틀립니다"})
