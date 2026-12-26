@@ -33,6 +33,7 @@ button{padding:7px 14px;border:0;border-radius:6px;background:var(--acc);color:#
 .btn{display:inline-block;padding:7px 14px;border-radius:6px;background:var(--acc);color:#fff;text-decoration:none}
 .alerts{padding:10px 14px;border-radius:6px;background:var(--card);border:1px solid var(--bad);margin-bottom:14px}.alerts ul{margin:6px 0 0;padding-left:18px}
 .trend{display:flex;gap:6px;align-items:flex-end;height:70px}.tbar{flex:1;height:100%;display:flex;align-items:flex-end}.tbar i{display:block;width:100%;border-radius:3px 3px 0 0}.tbar i.ok{background:var(--ok)}.tbar i.bad{background:var(--bad)}
+tr.canceled td{color:var(--mut);text-decoration:line-through}form.inline{display:inline}
 .flash{padding:9px 12px;border-radius:6px;background:var(--card);border:1px solid var(--warn);margin-bottom:14px}.warn{color:var(--warn);font-size:12px}
 
 .flow{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 4px;padding:0;list-style:none}
@@ -378,14 +379,27 @@ def _runs_table(runs: list[dict]) -> str:
             + "".join(rows) + "</table>")
 
 
-def _releases_table(releases: list[dict]) -> str:
+_RELEASE_STATES = {"latest": "최신", "released": "이전", "canceled": "취소됨"}
+
+
+def _release_cancel_form(token: str, version: str) -> str:
+    """최신 릴리즈 취소(D64). 확인 체크를 해야 보낼 수 있다."""
+    tok = f'<input type="hidden" name="token" value="{esc(token)}">'
+    return (f'<form method="post" action="/ui/release/cancel" class="inline">{tok}<input type="hidden" name="version" value="{esc(version)}">'
+            '<label class="mut"><input type="checkbox" name="confirm" value="yes" required> 되돌림 커밋을 만들고 태그를 canceled/ 로 옮기는 것을 확인합니다</label> '
+            f'<button type="submit" class="sec">{esc(version)} 릴리즈 취소</button></form>')
+
+
+def _releases_table(releases: list[dict], control: bool = False, token: str = "") -> str:
     if not releases:
         return '<p class="mut">릴리즈가 없습니다.</p>'
     rows = "".join(
-        f'<tr><td>{esc(r["version"])}</td><td><a href="/runs/{esc(r["runId"])}">{esc(r["runId"])}</a></td>'
+        f'<tr class="{"canceled" if r.get("state") == "canceled" else ""}"><td>{esc(r["version"])}</td><td><a href="/runs/{esc(r["runId"])}">{esc(r["runId"])}</a></td>'
+        f'<td>{esc(_RELEASE_STATES.get(r.get("state", ""), ""))}'
+        + (_release_cancel_form(token, str(r["version"])) if control and r.get("state") == "latest" else "") + "</td>"
         f'<td class="path">{esc(str(r.get("commit") or "")[:8])}</td><td class="path">{esc(r.get("archive"))}</td></tr>' for r in releases
     )
-    return f"<table><tr><th>버전</th><th>실행</th><th>커밋</th><th>아카이브</th></tr>{rows}</table>"
+    return f"<table><tr><th>버전</th><th>실행</th><th>상태</th><th>커밋</th><th>아카이브</th></tr>{rows}</table>"
 
 
 def _cancel_form(token: str, run_id: str, label: str = "취소") -> str:
@@ -464,7 +478,7 @@ def dashboard(runs: list[dict], gates: list[dict], releases: list[dict], *, cont
     body = (
         _header(control) + "<main>" + _flash(msg) + _alerts_banner(runs) + _stats(runs, releases) + _metrics_section(runs)
         + (_new_request_form(token, workdir) if control else '<p class="mut">읽기 전용입니다. 웹에서 실행하려면 <code>sglab serve --control</code> 로 시작하세요.</p>')
-        + _preview_section(preview, control, token) + _gates_section(gates, control, token) + _queue_section(queue or [], control, token) + "<h2>실행</h2>" + _runs_table(runs) + "<h2>릴리즈</h2>" + _releases_table(releases) + "</main>"
+        + _preview_section(preview, control, token) + _gates_section(gates, control, token) + _queue_section(queue or [], control, token) + "<h2>실행</h2>" + _runs_table(runs) + "<h2>릴리즈</h2>" + _releases_table(releases, control, token) + "</main>"
     )
     return page("sglab 대시보드", body, refresh=4 if busy else None)
 

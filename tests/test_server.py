@@ -74,7 +74,7 @@ class TestRoute:
 
     def test_releases_list(self, logs):
         code, body = route(logs, "/api/releases")
-        assert code == 200 and body == [{"version": "v0.1", "runId": "20261225-090000", "commit": "abc", "archive": "a.zip"}]
+        assert code == 200 and body == [{"version": "v0.1", "runId": "20261225-090000", "commit": "abc", "archive": "a.zip", "state": ""}]  # 작업 폴더를 모르면 상태는 비어 있다(D64)
 
 
 class TestHttp:

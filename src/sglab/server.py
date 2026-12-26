@@ -33,7 +33,9 @@ from . import ui
 from .flow import compute_flow
 from .metrics import compute_alerts, compute_metrics
 from .connectivity import check_connection, detect_agents_cached
+from .deliverable import GitError
 from .jobs import JobBusy, JobError, JobManager
+from .release import ReleaseError, cancel_release, latest_version, release_tags
 from .preview import PreviewManager
 from .runs import _log_files, _read_json, call_index, list_runs, summarize_run
 from .settings import Profile, SettingsError, load as load_settings, remove as remove_profile, save as save_settings, upsert, use as use_profile
@@ -57,13 +59,31 @@ def _run_dir(log_dir: Path, run_id: str) -> Path | None:
     return d if (d / "meta.json").is_file() else None
 
 
-def _releases(log_dir: Path) -> list[dict]:
+def _release_state(version: str, commit: object, tag_map: dict[str, str], latest: str | None) -> str:
+    """기록의 릴리즈가 지금 저장소에서 어떤 상태인가: latest(최신, 취소 가능) / released(이전) / canceled(취소됨) / ""(알 수 없음)."""
+    if not commit:
+        return ""
+    if tag_map.get(f"canceled/{version}") == commit:
+        return "canceled"
+    if tag_map.get(version) == commit:
+        return "latest" if version == latest else "released"
+    return ""
+
+
+def _releases(log_dir: Path, workdir: Path | None = None) -> list[dict]:
     out = []
+    tag_map = release_tags(workdir) if workdir else {}
+    latest = latest_version([t for t in tag_map if not t.startswith("canceled/")]) if tag_map else None
+    here = workdir.resolve() if workdir else None
     for r in list_runs(log_dir):
+        meta_wd = _read_json(Path(r.log_dir) / "meta.json").get("workdir")
+        mine = here is not None and (not meta_wd or Path(str(meta_wd)).resolve() == here)  # 다른 작업 폴더의 릴리즈는 상태를 모른다
         for step in _read_json(Path(r.log_dir) / "run.json").get("steps", []):
             data = (step.get("run") or {}).get("data") if isinstance(step, dict) else None
             if isinstance(data, dict) and data.get("version"):
-                out.append({"version": data["version"], "runId": r.id, "commit": data.get("commit"), "archive": data.get("archive")})
+                item = {"version": data["version"], "runId": r.id, "commit": data.get("commit"), "archive": data.get("archive"),
+                        "state": _release_state(str(data["version"]), data.get("commit"), tag_map, latest) if mine else ""}
+                out.append(item)
     return out
 
 
@@ -165,7 +185,7 @@ def route(log_dir: Path, target: str, jobs: JobManager | None = None, preview: P
     if rest == ["gates"]:
         return 200, _gates(log_dir, jobs)
     if rest == ["releases"]:
-        return 200, _releases(log_dir)
+        return 200, _releases(log_dir, jobs.config.workdir if jobs else None)
     if rest == ["metrics"]:
         runs = _listing(log_dir, jobs)
         return 200, {"metrics": compute_metrics(runs), "alerts": compute_alerts(runs)}
@@ -245,7 +265,7 @@ def make_server(log_dir: Path, host: str = "127.0.0.1", port: int = 3944, *, job
                 return self._send(200, ui.KEYS_JS.encode("utf-8"), "application/javascript; charset=utf-8")
             if parts.path == "/":
                 runs = _listing(log_dir, jobs)
-                return self._html(200, ui.dashboard(runs, _gates(log_dir, jobs), _releases(log_dir), queue=jobs.queue_info() if jobs else [], control=control, token=secret if control else "",
+                return self._html(200, ui.dashboard(runs, _gates(log_dir, jobs), _releases(log_dir, jobs.config.workdir if jobs else None), queue=jobs.queue_info() if jobs else [], control=control, token=secret if control else "",
                                                     workdir=workdir, msg=msg, preview=preview.status() if preview else None))
             if len(segs) == 2 and segs[0] == "runs":
                 detail = _detail(log_dir, segs[1], jobs)
@@ -325,6 +345,18 @@ def make_server(log_dir: Path, host: str = "127.0.0.1", port: int = 3944, *, job
             assert jobs is not None
             run_id: str | None = None
             try:
+                if len(segs) == 3 and segs[0] in ("api", "ui") and segs[1] == "release" and segs[2] == "cancel":  # 최신 릴리즈 취소(D64)
+                    if jobs.busy_ids():
+                        raise JobBusy("실행 중이거나 대기 중인 요청이 있어 작업 폴더를 바꿀 수 없습니다. 끝난 뒤 다시 시도하세요.")
+                    if str(data.get("confirm", "")).strip().lower() not in ("yes", "true", "1", "on"):
+                        raise JobError("릴리즈를 취소하려면 확인(confirm)이 필요합니다.")
+                    try:
+                        out = cancel_release(jobs.config.workdir, str(data.get("version") or "").strip() or None)
+                    except (ReleaseError, GitError) as err:
+                        raise JobError(str(err)) from err
+                    if segs[0] == "api":
+                        return self._json(200, out)
+                    return self._see_other(_redirect_target(None, f"릴리즈 {out['version']} 을 취소했습니다(태그는 {out['tag']} 로 옮겼고 되돌림 커밋을 남겼습니다)."))
                 if len(segs) == 3 and segs[0] in ("api", "ui") and segs[1] == "preview" and segs[2] == "run":  # CLI 결과물 한 번 실행(D63)
                     if preview is None:
                         raise JobError("미리보기가 설정되지 않았습니다.")

@@ -104,6 +104,17 @@ def make_release(wd: Path, run_id: str, request: str, notes: str, archive_dir: P
     return {"version": version, "tag": version, "commit": commit, "archive": str(archive), "changelog": CHANGELOG, "bump": bump}
 
 
+def release_tags(wd: Path) -> dict[str, str]:
+    """결과물 저장소의 태그 이름 → 커밋 해시(릴리즈 상태 표시용). 저장소가 아니거나 git 이 실패하면 빈 값."""
+    if not (wd / ".git").exists():
+        return {}
+    try:
+        out = git(wd, "for-each-ref", "refs/tags", "--format=%(refname:short) %(objectname)").stdout
+    except Exception:  # noqa: BLE001 - 표시용이라 실패해도 화면을 막지 않는다
+        return {}
+    return {name: sha for name, sha in (ln.split(" ", 1) for ln in out.splitlines() if " " in ln)}
+
+
 def cancel_release(wd: Path, version: str | None = None) -> dict:
     """최신 릴리즈를 취소한다(D60). 릴리즈 커밋을 `git revert` 로 되돌리고(이력은 지우지 않는다) 태그를 `canceled/<버전>` 으로 옮긴다.
     중간 릴리즈는 취소할 수 없고(뒤 릴리즈가 그 위에 쌓였다), 커밋하지 않은 변경이 있으면 거절한다. 아카이브 zip 은 지우지 않는다."""
